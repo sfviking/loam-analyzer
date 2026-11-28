@@ -12752,8 +12752,8 @@ function ghostRaceStart() {
     layers.push(L.polyline(ll, { color, weight: 2, opacity: 0.35, dashArray: dash, renderer }).addTo(mapInstance));
     return ll;
   };
-  const youRoute = route(youTrack, '#e87b3d');
-  const ghRoute = route(ghTrack, '#64748b', '4 6');
+  route(youTrack, '#e87b3d');
+  route(ghTrack, '#64748b', '4 6');
   const youTrail = L.polyline([], { color: '#e87b3d', weight: 4, opacity: 0.95, renderer }).addTo(mapInstance);
   const ghTrail = L.polyline([], { color: '#64748b', weight: 3, opacity: 0.8, renderer }).addTo(mapInstance);
   const ghMk = L.marker([ghTrack.lat[0], ghTrack.lon[0]], {
@@ -12781,11 +12781,11 @@ function ghostRaceStart() {
     else ghostSetPlaying(!_ghost.playing);
   };
   hud.querySelector('.gh-stop').onclick = () => ghostRaceStop();
-  mapInstance.fitBounds(youRoute.concat(ghRoute), { padding: [40, 40] });
   document.getElementById('map').scrollIntoView({ behavior: 'smooth', block: 'center' });
   const gapTrace = ghostGapRender(you, youTrack, ghTrack, D);
   _ghost = {
     you, fastest, youTrack, ghTrack, youMk, ghMk, youTrail, ghTrail, layers, hud, gapTrace,
+    mapSpan: replayMapSpan(D), cameraZoom: null, zoomOffset: 0,
     /* The HUD's two live numbers read in pace on a run or a walk, speed on a ride (ghostFrame). The
        same sport test as the lap overlay under the runs table, so the two cannot disagree. */
     foot: ['run', 'walk'].includes(normalizeSport(displaySport(D))),
@@ -12795,6 +12795,23 @@ function ghostRaceStart() {
   };
   ghostFrame();
   ghostSetPlaying(true);
+}
+
+/* Local context in metres, independent of run length or latitude. */
+function replayMapSpan(D) {
+  return normalizeSport(displaySport(D)) === 'ski' ? 120 : 80;
+}
+function ghostFollowMap(G, you, ghost) {
+  if (!mapInstance) return;
+  // Preserve a user's +/- or pinch adjustment while following both moving riders.
+  if (G.cameraZoom != null && mapInstance.getZoom() !== G.cameraZoom) {
+    G.zoomOffset += mapInstance.getZoom() - G.cameraZoom;
+  }
+  const bounds = L.latLng(you.lat, you.lon).toBounds(G.mapSpan);
+  bounds.extend(L.latLng(ghost.lat, ghost.lon).toBounds(G.mapSpan));
+  G.cameraZoom = Math.min(mapInstance.getMaxZoom(), Math.max(mapInstance.getMinZoom(),
+    mapInstance.getBoundsZoom(bounds, false, L.point(80, 100)) + G.zoomOffset));
+  mapInstance.setView(bounds.getCenter(), G.cameraZoom, { animate: false });
 }
 
 function ghostTick(ts) {
@@ -12819,6 +12836,7 @@ function ghostFrame() {
   const ghP = ghostAt(G.ghTrack, G.tau);
   G.youMk.setLatLng([youP.lat, youP.lon]);
   G.ghMk.setLatLng([ghP.lat, ghP.lon]);
+  ghostFollowMap(G, youP, ghP);
   const trail = (tr, P) => {
     const pts = [];
     for (let i = 0; i <= P.i; i++) pts.push([tr.lat[i], tr.lon[i]]);
@@ -13936,7 +13954,7 @@ const FORM_MERC = 156543.03392804097;   /* web-mercator metres/pixel at zoom 0, 
 /* Zoom the replay map in/out and redraw tiles + overlay together (they share `scale`). */
 function formZoomBy(f) {
   if (!_form || !_form.S) return;
-  _formZoomMult = Math.max(0.5, Math.min(8, _formZoomMult * f));
+  _formZoomMult = Math.max(0.5, Math.min(8 * (_formSvg?.defaultZoom || 1), _formZoomMult * f));
   if (!(_formZoomMult > 1)) _formView.follow = true;   /* the whole track fits again; nothing to pan */
   formInitMap(_form.S);
   if (typeof formFrame === 'function') formFrame();   /* restore the moving marker / covered trail at the current time */
@@ -14013,7 +14031,12 @@ function formInitMap(S) {
     const cxm = (minX + maxX) / 2, cym = (minY + maxY) / 2;
     /* Desired px-per-metre to frame the track, scaled by the user's zoom, then snapped to a real
        mercator zoom so the tiles can match it. */
-    let scale = Math.min((W - 2 * pad) / Math.max(1, maxX - minX), (H - 2 * pad) / Math.max(1, maxY - minY)) * _formZoomMult;
+    const fitScale = Math.min((W - 2 * pad) / Math.max(1, maxX - minX), (H - 2 * pad) / Math.max(1, maxY - minY));
+    const defaultZoom = S.segment || S.sequence
+      ? Math.max(1, Math.min(W, H) / replayMapSpan(_form.D) / fitScale) : 1;
+    // Only the first frame adopts the closer view; a re-zoom keeps the user's choice.
+    if (_formView.rider === null && _formZoomMult === 1) _formZoomMult = defaultZoom;
+    let scale = fitScale * _formZoomMult;
     /* Rotated metres back to lat/lon (the inverse of toXY), for centring the tiles on any spot. */
     const toLatLon = (x, y) => { const e = x * ca + y * sa, n = -x * sa + y * ca; return [lat0 + (n / R) * (180 / Math.PI), lon0 + (e / (R * coslat)) * (180 / Math.PI)]; };
     const box = { minX, maxX, minY, maxY };
@@ -14064,7 +14087,7 @@ function formInitMap(S) {
     const toSvg = (la, lo) => { const p = toXY(la, lo); return [W / 2 + (p.x - cxm) * scale, H / 2 - (p.y - cym) * scale]; };  /* flip y: up */
     /* toSvg is the UNPANNED projection; everything that moves with the ground sits in #formPan, whose
        translate puts (vx, vy) at the viewport centre (formMapSetView). */
-    _formSvg = { el, W, H, upB, toSvg, M, toXY, toLatLon, box, cxm, cym, scale, zoom: tileZoom, vx, vy };
+    _formSvg = { el, W, H, upB, toSvg, M, toXY, toLatLon, box, cxm, cym, scale, defaultZoom, zoom: tileZoom, vx, vy };
     const panX = () => -(_formSvg.vx - cxm) * scale, panY = () => (_formSvg.vy - cym) * scale;
     formSyncFollowBtn();
 
@@ -67293,7 +67316,7 @@ const LOAM_VERSION = '1.5.0';
    literal in the render, because it was hardcoded to 'August 2026' and would have gone stale
    silently at the next release: a version bump and a date that disagree is worse than no date. */
 const LOAM_RELEASED = 'September 2026';
-const LOAM_BUILD = 'e0f79487e · 2026-11-28';
+const LOAM_BUILD = '4ca0be46c · 2026-11-28';
 const LOAM_WHATS_NEW = [
   { h: 'New', items: [
     /* 1.5 leads each section; what follows is earlier releases, kept because this sheet is the only
