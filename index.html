@@ -13290,6 +13290,51 @@ function formSmoothTrack(ts, lats, lons) {
   return out;
 }
 
+/* Display-only alignment for a linked ski sequence. GPS positions can lag the phone by a turn.
+   Use its cached, gravity-projected turn peaks, never calibrated roll or a hard-coded time shift.
+   Refuse weak, ambiguous or changing offsets; a short/straight track supplies no timing evidence. */
+function formSequenceMapDelay(M, edges) {
+  if (!M || !edges || edges.length < 12 || M.t.length < 3) return 0;
+  const point = t => [formInterp(M.t, M.lat, t), formInterp(M.t, M.lon, t)];
+  const heading = t => formBearingDeg(...point(t - 0.25), ...point(t + 0.25));
+  const rate = t => formWrap180(heading(t + 0.1) - heading(t - 0.1)) / 0.2;
+  // Common support for every candidate: endpoint clamping must not improve a lag's score.
+  const E = edges.filter(e => Number.isFinite(e.t) && (e.side === 'L' || e.side === 'R')
+    && e.t - 1.85 >= M.t[0] && e.t + 1.85 <= M.t[M.t.length - 1]);
+  if (E.length < 12) return 0;
+  const candidates = [];
+  for (let step = -30; step <= 30; step++) {
+    const lag = step / 20;
+    const values = E.map(e => {
+      const r = rate(e.t + lag);
+      return (e.side === 'R' ? 1 : -1) * r / (20 + Math.abs(r));
+    });
+    candidates.push({ lag, values, score: values.reduce((a, b) => a + b, 0) / E.length });
+  }
+  const best = rows => rows.reduce((a, b) => b.score > a.score ? b : a);
+  const winner = best(candidates), zero = candidates[30];
+  if (winner.lag <= 0.15 || winner.lag >= 1.5 || winner.score < 0.55 || winner.score - zero.score < 0.25) return 0;
+  // A periodic weave can fit a neighbouring turn. Require one distinct peak in the search window.
+  const rival = best(candidates.filter(c => Math.abs(c.lag - winner.lag) >= 0.5));
+  if (winner.score - rival.score < 0.1) return 0;
+  const mid = Math.floor(E.length / 2);
+  for (const [a, b] of [[0, mid], [mid, E.length]]) {
+    const half = candidates.map(c => ({ lag: c.lag, score: c.values.slice(a, b).reduce((s, v) => s + v, 0) / (b - a) }));
+    const peak = best(half), at = half[candidates.indexOf(winner)];
+    if (Math.abs(peak.lag - winner.lag) > 0.25 || at.score < 0.5 || at.score - half[30].score < 0.2) return 0;
+  }
+  return winner.lag;
+}
+
+/* One clock for the marker, turn dots, heading and click-to-scrub. Raw fixes and speed stay intact. */
+function formReplayMapTrack(S) {
+  const M = formSmoothTrack(S.locT, S.locLat, S.locLon);
+  const continuous = S.locT.every((t, i) => Number.isFinite(t) && Number.isFinite(S.locLat[i])
+    && Number.isFinite(S.locLon[i]) && (!i || (t > S.locT[i - 1] && t - S.locT[i - 1] <= 2.5)));
+  const delayS = S.sequence && continuous ? formSequenceMapDelay(M, S.seqTurns) : 0;
+  return { ...M, t: M.t.map(t => t - delayS), fixT: S.locT.map(t => t - delayS), delayS };
+}
+
 /* Calibration is evaluated on selection, never in the animation loop. Cached rides use the
    surviving gravity channel, just like renderCalibNotice; dismissing that notice changes no facts. */
 function formReplayWarning(D, turn) {
@@ -14122,7 +14167,8 @@ function formInitMap(S) {
   if (_formMap) { try { _formMap.remove(); } catch (e) {} }
   _formMap = null; _formTilesMap = null; _formMapMarker = null; _formMapCovered = null; _formMapHeading = null; _formSvg = null;
   /* The map draws and moves along a curve through the fixes (formSmoothTrack); S keeps the raw fixes. */
-  const M = (S && S.locT) ? formSmoothTrack(S.locT, S.locLat, S.locLon) : null;
+  const M = (S && S.locT) ? (S.sequence
+    ? (S.mapTrack || (S.mapTrack = formReplayMapTrack(S))) : formReplayMapTrack(S)) : null;
   const haveTrack = !!(M && M.t.length >= 2 && el);
   if (wrap) wrap.style.display = haveTrack ? '' : 'none';
   if (!haveTrack) return;
@@ -14329,7 +14375,7 @@ function formUpdateMap(S, tNow) {
        midpoint-speed tint stay what the 1 Hz chords had (one element per added point cost 4x the frame). */
     let segs = '', from = 0;
     for (let i = 1; i < pp.length; i++) {
-      if (i < pp.length - 1 && S.locT[lowerBound(S.locT, tt[i])] !== tt[i]) continue;
+      if (i < pp.length - 1 && M.fixT[lowerBound(M.fixT, tt[i])] !== tt[i]) continue;
       const tm = (tt[from] + tt[i]) / 2;
       const spd = (S.spdT && S.spdT.length) ? formInterp(S.spdT, S.spdV, tm) : 0;
       const pts = pp.slice(from, i + 1).map(q => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join(' ');
@@ -67983,7 +68029,7 @@ const LOAM_VERSION = '1.5.0';
    literal in the render, because it was hardcoded to 'August 2026' and would have gone stale
    silently at the next release: a version bump and a date that disagree is worse than no date. */
 const LOAM_RELEASED = 'September 2026';
-const LOAM_BUILD = '95acc06b8 · 2026-11-29';
+const LOAM_BUILD = '8a4ab984f · 2026-11-29';
 const LOAM_WHATS_NEW = [
   { h: 'New', items: [
     /* 1.5 leads each section; what follows is earlier releases, kept because this sheet is the only
