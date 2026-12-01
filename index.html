@@ -15530,19 +15530,9 @@ function formSequenceTurnAt(S, tNow) {
   for (let i = 0; i < E.length; i++) if (E[i].tStart <= tNow) k = i;
   return k;
 }
-/* The window a sequence replays: one typical turn before its first turn's peak to one after its last,
-   inside the sequence. Not the sequence's own tStart / tEnd: those are the outer edges of its first
-   and last lobes, and a lobe runs from one zero crossing of the yaw rate to the next, so a straight
-   run-in with no crossing becomes part of the first turn -- 49.8 s of it on the E2E fixture, whose
-   27-turn weave then replayed as 89 s. */
-function formSequenceWindow(q) {
-  const E = q.edges, first = E[0], last = E[E.length - 1];
-  const lead = q.periodS > 0 ? q.periodS : 2;
-  return { tStart: Math.max(first.tStart, first.t - lead), tEnd: Math.min(last.tEnd, last.t + lead) };
-}
 /* How long turn k took, peak to peak: half the span to its neighbours' peaks, or the one interval it
    has at either end. Peak to peak is how the card's "per turn" is measured (skiSequenceSummary), and
-   it is immune to the run-in a first lobe can carry (formSequenceWindow). */
+   it is immune to the run-in a first lobe can carry (skiSequenceWindow). */
 function formSequenceTurnS(S, k) {
   const E = S.seqTurns, n = E.length;
   if (n < 2) return null;
@@ -15551,7 +15541,9 @@ function formSequenceTurnS(S, k) {
   return (E[k + 1].t - E[k - 1].t) / 2;
 }
 function formSequenceSeries(D, q) {
-  const S = formSegmentSeries(D, formSequenceWindow(q));
+  /* The window is skiSequenceWindow (outdoor-runs.js), which the pitch under the turns is read over
+     too, so the replay and the Pitch column describe the same stretch of slope. */
+  const S = formSegmentSeries(D, LoamSki.skiSequenceWindow(q));
   if (!S) return null;
   S.sequence = true;
   S.seqTurns = q.edges.map(e => ({ t: e.t, tStart: e.tStart, tEnd: e.tEnd, side: e.side }));
@@ -17692,7 +17684,7 @@ function effortPRHeadline(read) {
 const DB_NAME = 'loam-library';
 const DB_VERSION = 6;  // v6: analysis byte sizes indexed so eviction never deserializes render payloads
 // v17: lossless Float64 storage; old pages must not treat packed buffers as sensor rows.
-const ANALYSIS_CACHE_VERSION = 44;  // bump to invalidate cached analyses when analyze() output or algorithms change (v2: GPS+IMU fused turn speed; v3: store R + wrist for Form Replay; v4: jumps dedup + summary, phone/watch airtime detection; v5: roll unwrap + lean plausibility gate; v6: D.sport on MTB render drives runs-table columns; v7: re-save descents with the segment approach lead-in so an existing segment's start can be dragged up-trail after a plain re-drop, no cache-busting needed; v8: strength rep counter drops the trailing re-rack + cadence-relative un-rack gate (curls 17->15), animated curl Spotter Cam pose, Dips/Other lift labels; v9: cache is keyed off the ride record's stored analysisKey, not the bare dedupKey, so calibrated/sported entries are actually re-openable again; oversized renders are skipped and the store is byte-bounded so a multi-hour ride can no longer blow the quota; v10: imuRateHz sample-rate guard carried on every render payload; v11: golf Good / Mishit taps attach in an asymmetric post-impact window assigned once per session, and the summary carries the good-vs-rest split, so an already-opened range session has to recompute rather than reopening a summary that predates the quality read; v12: phone freefall detection now runs on FIT rides too and attaches a measured landing g to each FIT jump, and the summary carries maxJumpDist / nBigJumps, so a cached ride re-opened from before this has jumps with no landing column and a hero card that cannot show a distance; v13: three analysis-time changes shipped without a bump -- ground-covered distance / driftDistance in computeRunSummary (#488), the crop and its stored context (#492: a cached ride never got the crop bar), and session-control marks kept out of descent labels (#483) -- plus the FIT chart's motor-power trace; v14: the cached copy is PROJECTED (cacheableRender) -- raw accel/gyro dropped and the wrist/AirPods rows cut to the two fields a render reads -- so a medium ride now fits under the entry cap instead of being recomputed on every open; and a golf entry stored before this has no sensors at all, so its truncation notice, its recording-quality panel and its pelvis card would go on answering from channels that are not there; v15: the indoor ski render carries the smoothed barometric `profile` its two charts are drawn from, so a ski session cached before this re-opens with no series to draw -- same shape as v12's jumps with no landing column; v16: the indoor ski render carries the per-leg edge changes, load, steps, activity and heart rate, the lap anatomy, and the `signals` its six further charts draw, so a session cached under v15 would reopen with every new surface blank; v18: a bike ride's render carries `pedalCad`, the AirPods pedaling cadence, which the projected cache cannot re-derive because it keeps only the AirPods' t and yaw; v19: a foot session's summary carries `sessionDistance` / `outsideDistance`, the whole-recording distance the Distance tile now leads with, so a run cached before this would reopen on the run-window figure that disagreed with the coach and Strava; v20: a run's oscillation is read from the AirPods when worn and from running windows only, and the summary carries `oscSource`, so a run cached before this would reopen on the phone's bounce under a head-bob caption; v21: compact jump-force and experimental wrist/torso replay signals (`replay`), which the projected cache cannot re-derive; v22: `calibWin.mountShift` names the instant by change-point rather than by largest angle, so a ride cached before this would reopen quoting the old, wrong time; v23: an MTB summary carries `outsideDistance`, the ground outside the ride window the Distance tile now names, so a ride cached before this would reopen without the line; v24: a set tapped Bench is counted under the bench rep profile and every wrist set carries pauseS / forearmDeg, so a lift session cached under v23 would reopen on the squat profile's count -- 7 / 3 / 2 / 2 against 16 / 8 / 5 / 10 on the session the profile was graded on -- with no Forearm column; the owner's own session was that cached entry; v25: a walk's render and library row carry `brisk`, its minutes at 100+ / 130+ spm, so a walk cached under v24 would reopen with no Brisk tile and stay out of the week's tally; v26: `calibWin.mountShift` is withheld when the pose comes back across the split (posture, not a move), so a strap-pocket ride cached before this would reopen with every turn's lean withheld and turn replay off; v27: the strength counters read the wrist's vertical axis the right way up (upAccelMps2) and every set carries `repThighDeg`, so a lift cached under v26 would reopen on the inverted count -- the walk-out counted as rep 1 on the 2026-10-25 ATG squat -- with the Spotter Cam drawing bar travel instead of the thigh; v28: a tapped squat set is counted under the hands-on-the-bar ceiling and the slow second pass (#1173), which shipped without a bump, so a lift session opened before the update would reopen on its v27 count -- on the owner's 2026-10-29 session, the walk back to the rack drawn as set 8's rep 2 in the Spotter Cam and the set's real first rep missing. analyzer/sports/strength/cache-version.test.js now fails when the saved-lift code changes without one; v29: completed-set rep corrections from watch annotations are authoritative manual counts in the saved analysis; v30: watch-authored set weights reach saved analysis, cards, volume and history; v31: "Clean and jerk" is a lift label; v32: a rowing session saved before the stroke replay carries no `stroke`, so it reopened with no animation, no stroke tiles and a coach given no stroke -- owner, 2026-11-10: "I don't see animation"; v33: a phone-cadence run's segment and climb cadence use the headline's gate (conf > 0.15 and moving) and its walked stretches are read in the walk band, so a run cached before this would reopen with noise windows in its climb cadence and the harmonic on its walk breaks; v35: a rowing session's stroke replay takes its catch from the machine's monitor when it was connected, and otherwise from where the hands linger read as the catch rather than the finish, so a session cached before this would reopen drawn back to front with its arm reads inverted -- 84% / 100% (arms early) against 0% / 8% (taught order) on the 2026-11-19 session; v36: a rowing session with the monitor carries each stroke's metres, rate and pace and the 500 m splits the piece chart and splits table draw from, so one cached before this would reopen without them; v37: a Miss tapped in the rest after End set is attached to the set that just ended rather than dropped, so a lift session cached before this would reopen with that set's miss missing; v38: a rowing session with the monitor carries the force ratio, the stroke-to-stroke work change and what the monitor was set to, so one cached before this would reopen without those tiles; v39: a tapped squat's slow second pass keeps a cycle only if its drive held (WRIST_SLOW_CONFIRM_S), so a lift session cached before this would reopen counting the walk back to the rack as a rep -- 4 against 3 on set 2 of the owner's 2026-11-23 session; v40: a phone ski day's runs and vertical come from skiGpsDay, so one cached before this would reopen on grade-segment descents split at every stop and the elevation range as its vertical -- 10 descents and 650 m against 5 runs and 2,615 m on the 2026-11-27 Flumserberg day; v41: a phone ski day carries `skiLinked`, its linked-turn read, which needs the gyroscope the projected cache drops, so a day cached before this would reopen without it; v42: that read carries the load through the linked turns (`load`), from the accelerometer the cache also drops; v43: and every sequence of the day with its turns (`sequences`), which the Form Replay plays, so a day cached under v42 would reopen with no sequence to replay; v44: it counts the linked turns by side (`leftTurns` / `rightTurns`), which the ski day's Linked turns tile and the runs table's L/R column print, so a day cached under v43 would reopen with no sides)
+const ANALYSIS_CACHE_VERSION = 45;  // bump to invalidate cached analyses when analyze() output or algorithms change (v2: GPS+IMU fused turn speed; v3: store R + wrist for Form Replay; v4: jumps dedup + summary, phone/watch airtime detection; v5: roll unwrap + lean plausibility gate; v6: D.sport on MTB render drives runs-table columns; v7: re-save descents with the segment approach lead-in so an existing segment's start can be dragged up-trail after a plain re-drop, no cache-busting needed; v8: strength rep counter drops the trailing re-rack + cadence-relative un-rack gate (curls 17->15), animated curl Spotter Cam pose, Dips/Other lift labels; v9: cache is keyed off the ride record's stored analysisKey, not the bare dedupKey, so calibrated/sported entries are actually re-openable again; oversized renders are skipped and the store is byte-bounded so a multi-hour ride can no longer blow the quota; v10: imuRateHz sample-rate guard carried on every render payload; v11: golf Good / Mishit taps attach in an asymmetric post-impact window assigned once per session, and the summary carries the good-vs-rest split, so an already-opened range session has to recompute rather than reopening a summary that predates the quality read; v12: phone freefall detection now runs on FIT rides too and attaches a measured landing g to each FIT jump, and the summary carries maxJumpDist / nBigJumps, so a cached ride re-opened from before this has jumps with no landing column and a hero card that cannot show a distance; v13: three analysis-time changes shipped without a bump -- ground-covered distance / driftDistance in computeRunSummary (#488), the crop and its stored context (#492: a cached ride never got the crop bar), and session-control marks kept out of descent labels (#483) -- plus the FIT chart's motor-power trace; v14: the cached copy is PROJECTED (cacheableRender) -- raw accel/gyro dropped and the wrist/AirPods rows cut to the two fields a render reads -- so a medium ride now fits under the entry cap instead of being recomputed on every open; and a golf entry stored before this has no sensors at all, so its truncation notice, its recording-quality panel and its pelvis card would go on answering from channels that are not there; v15: the indoor ski render carries the smoothed barometric `profile` its two charts are drawn from, so a ski session cached before this re-opens with no series to draw -- same shape as v12's jumps with no landing column; v16: the indoor ski render carries the per-leg edge changes, load, steps, activity and heart rate, the lap anatomy, and the `signals` its six further charts draw, so a session cached under v15 would reopen with every new surface blank; v18: a bike ride's render carries `pedalCad`, the AirPods pedaling cadence, which the projected cache cannot re-derive because it keeps only the AirPods' t and yaw; v19: a foot session's summary carries `sessionDistance` / `outsideDistance`, the whole-recording distance the Distance tile now leads with, so a run cached before this would reopen on the run-window figure that disagreed with the coach and Strava; v20: a run's oscillation is read from the AirPods when worn and from running windows only, and the summary carries `oscSource`, so a run cached before this would reopen on the phone's bounce under a head-bob caption; v21: compact jump-force and experimental wrist/torso replay signals (`replay`), which the projected cache cannot re-derive; v22: `calibWin.mountShift` names the instant by change-point rather than by largest angle, so a ride cached before this would reopen quoting the old, wrong time; v23: an MTB summary carries `outsideDistance`, the ground outside the ride window the Distance tile now names, so a ride cached before this would reopen without the line; v24: a set tapped Bench is counted under the bench rep profile and every wrist set carries pauseS / forearmDeg, so a lift session cached under v23 would reopen on the squat profile's count -- 7 / 3 / 2 / 2 against 16 / 8 / 5 / 10 on the session the profile was graded on -- with no Forearm column; the owner's own session was that cached entry; v25: a walk's render and library row carry `brisk`, its minutes at 100+ / 130+ spm, so a walk cached under v24 would reopen with no Brisk tile and stay out of the week's tally; v26: `calibWin.mountShift` is withheld when the pose comes back across the split (posture, not a move), so a strap-pocket ride cached before this would reopen with every turn's lean withheld and turn replay off; v27: the strength counters read the wrist's vertical axis the right way up (upAccelMps2) and every set carries `repThighDeg`, so a lift cached under v26 would reopen on the inverted count -- the walk-out counted as rep 1 on the 2026-10-25 ATG squat -- with the Spotter Cam drawing bar travel instead of the thigh; v28: a tapped squat set is counted under the hands-on-the-bar ceiling and the slow second pass (#1173), which shipped without a bump, so a lift session opened before the update would reopen on its v27 count -- on the owner's 2026-10-29 session, the walk back to the rack drawn as set 8's rep 2 in the Spotter Cam and the set's real first rep missing. analyzer/sports/strength/cache-version.test.js now fails when the saved-lift code changes without one; v29: completed-set rep corrections from watch annotations are authoritative manual counts in the saved analysis; v30: watch-authored set weights reach saved analysis, cards, volume and history; v31: "Clean and jerk" is a lift label; v32: a rowing session saved before the stroke replay carries no `stroke`, so it reopened with no animation, no stroke tiles and a coach given no stroke -- owner, 2026-11-10: "I don't see animation"; v33: a phone-cadence run's segment and climb cadence use the headline's gate (conf > 0.15 and moving) and its walked stretches are read in the walk band, so a run cached before this would reopen with noise windows in its climb cadence and the harmonic on its walk breaks; v35: a rowing session's stroke replay takes its catch from the machine's monitor when it was connected, and otherwise from where the hands linger read as the catch rather than the finish, so a session cached before this would reopen drawn back to front with its arm reads inverted -- 84% / 100% (arms early) against 0% / 8% (taught order) on the 2026-11-19 session; v36: a rowing session with the monitor carries each stroke's metres, rate and pace and the 500 m splits the piece chart and splits table draw from, so one cached before this would reopen without them; v37: a Miss tapped in the rest after End set is attached to the set that just ended rather than dropped, so a lift session cached before this would reopen with that set's miss missing; v38: a rowing session with the monitor carries the force ratio, the stroke-to-stroke work change and what the monitor was set to, so one cached before this would reopen without those tiles; v39: a tapped squat's slow second pass keeps a cycle only if its drive held (WRIST_SLOW_CONFIRM_S), so a lift session cached before this would reopen counting the walk back to the rack as a rep -- 4 against 3 on set 2 of the owner's 2026-11-23 session; v40: a phone ski day's runs and vertical come from skiGpsDay, so one cached before this would reopen on grade-segment descents split at every stop and the elevation range as its vertical -- 10 descents and 650 m against 5 runs and 2,615 m on the 2026-11-27 Flumserberg day; v41: a phone ski day carries `skiLinked`, its linked-turn read, which needs the gyroscope the projected cache drops, so a day cached before this would reopen without it; v42: that read carries the load through the linked turns (`load`), from the accelerometer the cache also drops; v43: and every sequence of the day with its turns (`sequences`), which the Form Replay plays, so a day cached under v42 would reopen with no sequence to replay; v44: it counts the linked turns by side (`leftTurns` / `rightTurns`), which the ski day's Linked turns tile and the runs table's L/R column print, so a day cached under v43 would reopen with no sides; v45: with a watch, a skating stride of a push-off is no longer a linked turn (108 against 101 on the owner's 2026-11-28 day) and the read carries each start and its gate splits (`starts`, `courses`), from the wrist rotation rate the cache drops, so a day cached under v44 would reopen counting the strides and with no starts)
 // v34: reanalyze stored rides for live Levo telemetry and GX shift events.
 const ANALYSIS_CACHE_MAX = 25;     // keep the N most recently analyzed recordings; evict oldest (so the Library/switcher can re-open more rides without re-dropping the file)
 /* The analyses store holds the fully decoded render (sensors + derived series), which for a multi-hour
@@ -27615,6 +27607,22 @@ const LoamSki = (function () {
       return { fall, ground };
     }
 
+    /* The stretch a linked sequence was actually skied over: one typical turn before its first turn's
+       peak to one after its last, inside the sequence. The Form Replay plays exactly this window, and the
+       pitch is read over it too. Not the sequence's own tStart / tEnd: those are the outer edges of its
+       first and last lobes, and a lobe runs from one zero crossing of the yaw rate to the next, so a
+       straight run-in with no crossing becomes part of the first turn -- 49.8 s of it on the E2E fixture,
+       whose 27-turn weave then replayed as 89 s. Read over the lobes, a 49 s flat approach to a 30%
+       pitch read the sequence as 12.6%; over this window it reads 28.5% (outdoor-runs.test.js). A
+       sequence given without its turns is read over the span given. */
+    function skiSequenceWindow(q) {
+      const E = q && Array.isArray(q.edges) ? q.edges : [];
+      if (!E.length) return { tStart: q.tStart, tEnd: q.tEnd };
+      const first = E[0], last = E[E.length - 1];
+      const lead = q.periodS > 0 ? q.periodS : 2;
+      return { tStart: Math.max(first.tStart, first.t - lead), tEnd: Math.min(last.tEnd, last.t + lead) };
+    }
+
     /* A pitch in percent, or null over less than SKI_RUN_PITCH_M of ground. */
     function skiPitchPct(x) {
       return x.ground >= SKI_RUN_PITCH_M ? +(x.fall / x.ground * 100).toFixed(1) : null;
@@ -27630,12 +27638,15 @@ const LoamSki = (function () {
      * smoothed altitude, the same ground and the same rule at a dropout, and never over less than
      * SKI_RUN_PITCH_M of ground, so a sequence shorter than that reads null rather than a number the
      * altitude's own noise could move. Pooled, the pitch is weighted by ground, so a stop adds nothing.
-     * The trailing median reads the barometer about two readings late, so a sequence that starts where
-     * the slope does reads a little gentle: the E2E fixture's 30% reads 28.6% over 160 m skied from a
-     * standstill. Kept anyway, because it is what keeps this the tile's measurement.
+     * The trailing median reads the barometer about two readings late, so a sequence whose first turn
+     * comes where the slope starts reads a little gentle: 28.5% on a 30% pitch after a flat approach in
+     * outdoor-runs.test.js. Kept anyway, because it is what keeps this the tile's measurement.
      *
-     * `runs` [{ tStart, tEnd }] and `sequences` [{ run (1-based), tStart, tEnd }], as skiLinkedTurnsDay
-     * returns them; `location` the fixes (speed null when unknown); `altRows` { t, alt }, which the page
+     * Each sequence is read over skiSequenceWindow, the stretch the Form Replay plays, so a straight
+     * run-in its first lobe swallowed counts as the rest of the run and not as linked turns.
+     *
+     * `runs` [{ tStart, tEnd }] and `sequences` [{ run (1-based), tStart, tEnd, periodS, edges }], as
+     * skiLinkedTurnsDay returns them; `location` the fixes (speed null when unknown); `altRows` { t, alt }, which the page
      * fills from the BAROMETER only. Returns { sequences: [pct | null, in the order given], runs:
      * [{ linkedPct, restPct }], day: { linkedPct, restPct } }, or null with no altitude at all.
      */
@@ -27652,7 +27663,8 @@ const LoamSki = (function () {
         const linked = { fall: 0, ground: 0 };
         seqs.forEach((s, i) => {
           if (!s || s.run !== k + 1) return;
-          const x = skiFallOver(pts, s.tStart, s.tEnd);
+          const w = skiSequenceWindow(s);
+          const x = skiFallOver(pts, w.tStart, w.tEnd);
           seqPct[i] = skiPitchPct(x);
           linked.fall += x.fall;
           linked.ground += x.ground;
@@ -27665,7 +27677,7 @@ const LoamSki = (function () {
       return { sequences: seqPct, runs: perRun, day: { linkedPct: skiPitchPct(dayLinked), restPct: skiPitchPct(dayRest) } };
     }
 
-    return { skiRunsFromDescents, SKI_RUN_SPLIT_CLIMB_M, skiSteepestRunPitch, SKI_RUN_PITCH_M, skiLinkedPitch };
+    return { skiRunsFromDescents, SKI_RUN_SPLIT_CLIMB_M, skiSteepestRunPitch, SKI_RUN_PITCH_M, skiSequenceWindow, skiLinkedPitch };
   })();
   /* ---- ported from analyzer/sports/ski/linked-turns.js: a ski day read as linked turns, gated on
      GPS speed. The measurements behind every constant are in that module's header; pinned by
@@ -27779,11 +27791,12 @@ const LoamSki = (function () {
      * Each edge change marked 'slow' (under SKI_LINK_MIN_MPS, or no speed), 'spin' (see the header) or
      * 'turn'. Returns new objects carrying `speedMps` and, for those at speed, `courseDeg`.
      */
-    function skiClassifyTurns(edges, fixes) {
+    function skiClassifyTurns(edges, fixes, pushWindows = null) {
       return (edges || []).map(e => {
         const f = skiFixNear(fixes, e.t);
         const speed = f && f.speed != null ? f.speed : null;
         if (!(speed >= SKI_LINK_MIN_MPS)) return { ...e, speedMps: speed, kind: 'slow' };
+        if ((pushWindows || []).some(w => e.t >= w.tStart && e.t <= w.tEnd)) return { ...e, speedMps: speed, kind: 'push' };
         const course = skiCourseChange(fixes, e.tStart, e.tEnd);
         const spin = e.headingDeg >= SKI_SPIN_MIN_DEG && course != null
           && Math.abs(course) < SKI_SPIN_MAX_COURSE_RATIO * e.headingDeg;
@@ -27803,7 +27816,7 @@ const LoamSki = (function () {
       const close = () => { if (cur.length >= SKI_LINK_MIN_TURNS) chains.push(cur); cur = []; };
       for (const e of classified || []) {
         if (e.kind === 'slow') continue;
-        if (e.kind === 'spin') { close(); continue; }
+        if (e.kind === 'spin' || e.kind === 'push') { close(); continue; }
         const prev = cur[cur.length - 1];
         if (prev && e.side !== prev.side && e.t - prev.t <= SKI_LINK_MAX_GAP_S) cur.push(e);
         else { close(); cur = [e]; }
@@ -27903,21 +27916,23 @@ const LoamSki = (function () {
      * than imported so this module stays free of the accelerometer: the page hands it
      * `skiChainsLoad` (edge-load.js) over the day's load series.
      */
-    function skiLinkedTurnsDay(edges, locRows, runs, loadOf = null) {
+    function skiLinkedTurnsDay(edges, locRows, runs, loadOf = null, pushWindows = null) {
       const fixes = skiCourseFixes(locRows);
       if (!fixes.some(f => f.speed != null)) return null;
       const sorted = (edges || []).filter(e => e && Number.isFinite(e.t)).slice().sort((a, b) => a.t - b.t);
       const all = [], perRun = [];
-      let movingTotal = 0, spins = 0;
+      let movingTotal = 0, spins = 0, pushStrides = 0;
       (runs || []).forEach((run, i) => {
-        const classified = skiClassifyTurns(sorted.filter(e => e.t >= run.tStart && e.t <= run.tEnd), fixes);
+        const classified = skiClassifyTurns(sorted.filter(e => e.t >= run.tStart && e.t <= run.tEnd), fixes, pushWindows);
         const chains = skiLinkedChains(classified);
         const movingS = skiMovingS(fixes, run.tStart, run.tEnd);
         const runSpins = classified.filter(e => e.kind === 'spin').length;
+        const runPushes = classified.filter(e => e.kind === 'push').length;
         movingTotal += movingS;
         spins += runSpins;
+        pushStrides += runPushes;
         chains.forEach(c => all.push({ chain: c, run: i + 1 }));
-        perRun.push({ run: i + 1, tStart: run.tStart, tEnd: run.tEnd, spins: runSpins, ...skiChainsRead(chains, movingS),
+        perRun.push({ run: i + 1, tStart: run.tStart, tEnd: run.tEnd, spins: runSpins, pushStrides: runPushes, ...skiChainsRead(chains, movingS),
           load: loadOf ? loadOf(chains) : null });
       });
       /* Every sequence of the day, in time order, with its turns: what the Form Replay offers. `best`
@@ -27929,11 +27944,166 @@ const LoamSki = (function () {
         .slice(0, SKI_BEST_SEQUENCES)
         .map(x => ({ run: x.run, seq: x.seq, ...skiSequenceSummary(x.chain), load: loadOf ? loadOf([x.chain]) : null }));
       const dayChains = all.map(x => x.chain);
-      return { runs: perRun, day: { spins, ...skiChainsRead(dayChains, movingTotal), load: loadOf ? loadOf(dayChains) : null }, best, sequences };
+      return { runs: perRun, day: { spins, pushStrides, ...skiChainsRead(dayChains, movingTotal), load: loadOf ? loadOf(dayChains) : null }, best, sequences };
     }
     return { SKI_LINK_MIN_MPS, SKI_LINK_MAX_GAP_S, SKI_LINK_MIN_TURNS, SKI_MOVING_MPS, SKI_FIX_NEAR_S, SKI_COURSE_LAG_S, SKI_COURSE_MIN_MOVE_M, SKI_COURSE_MIN_MPS, SKI_SPIN_MIN_DEG, SKI_SPIN_MAX_COURSE_RATIO, SKI_BEST_SEQUENCES, skiCourseFixes, skiCourseChange, skiClassifyTurns, skiLinkedChains, skiSequenceSummary, skiLinkedTurnsDay };
   })();
-  return { analyzeSkiDome, ...SkiLapCycles, ...SkiAgitation, ...SkiTurnRhythm, ...SkiEdgeLoad, ...SkiSessionReads, ...SkiGpsDay, ...SkiOutdoorRuns, ...SkiLinkedTurns };
+  /* ---- ported from analyzer/sports/ski/pole-pushes.js: pole pushes from the watch, the starts they
+     mark, and the split to each turn after a start. The measurements behind every constant are in
+     that module's header; pinned by analyzer/sports/ski/drift.test.js. ---- */
+  const SkiPolePushes = (function () {
+    /* A wrist rotation rate at least this fast is a pole push. Pushes peaked at 8.4-14.5 rad/s; the
+       linked turns that were not pushes at up to 7.6. */
+    const SKI_PUSH_MIN_RADS = 8;
+
+    /* Peaks closer than this are one push: the rebound after a push peaks within 0.4 s of it. */
+    const SKI_PUSH_MIN_SEP_S = 0.5;
+
+    /* Pushes further apart than this are not one series. Measured 0.88-1.12 s inside a push-off, 2.8 s
+       between unrelated peaks. */
+    const SKI_PUSH_MAX_GAP_S = 1.5;
+
+    /* Fewer pushes than this are not a push-off: a single hard pole plant is not one. */
+    const SKI_PUSH_MIN_COUNT = 2;
+
+    /* A phone stride this soon after the last push is still part of the push-off. Strides landed up to
+       0.08 s after it, the first real turns 0.74 and 0.76 s after. */
+    const SKI_PUSH_STRIDE_AFTER_S = 0.4;
+
+    /* The first turn of a start comes no later than this after the last push: the same 4 s that may
+       separate two linked turns (SKI_LINK_MAX_GAP_S). Measured 0.74 and 0.76 s. */
+    const SKI_START_TURN_MAX_S = 4;
+
+    /* Two starts further apart than this are not the same start. Unmeasured: no recording has two runs
+       of one course. GPS horizontal accuracy on the reference day was 4.7-22 m. */
+    const SKI_START_SAME_M = 30;
+
+    /** Each pole push: a peak of the wrist's rotation rate at or over SKI_PUSH_MIN_RADS, with peaks
+     *  closer than SKI_PUSH_MIN_SEP_S merged into the higher one. */
+    function skiPolePushes(wrist) {
+      const rows = (wrist || []).filter(r => r && Number.isFinite(r.t) && Number.isFinite(r.rx)
+        && Number.isFinite(r.ry) && Number.isFinite(r.rz)).slice().sort((a, b) => a.t - b.t);
+      const mag = rows.map(r => Math.hypot(r.rx, r.ry, r.rz));
+      const out = [];
+      for (let i = 0; i < rows.length; i++) {
+        const m = mag[i];
+        if (!(m >= SKI_PUSH_MIN_RADS)) continue;
+        if (i > 0 && mag[i - 1] > m) continue;
+        if (i < rows.length - 1 && mag[i + 1] >= m) continue;
+        const prev = out[out.length - 1];
+        if (prev && rows[i].t - prev.t < SKI_PUSH_MIN_SEP_S) {
+          if (m > prev.peakRads) { prev.t = rows[i].t; prev.peakRads = +m.toFixed(2); }
+          continue;
+        }
+        out.push({ t: rows[i].t, peakRads: +m.toFixed(2) });
+      }
+      return out;
+    }
+
+    /** Pushes no more than SKI_PUSH_MAX_GAP_S apart, kept when there are SKI_PUSH_MIN_COUNT or more. */
+    function skiPushSeries(pushes) {
+      const sorted = (pushes || []).filter(p => p && Number.isFinite(p.t)).slice().sort((a, b) => a.t - b.t);
+      const series = [];
+      let cur = [];
+      const close = () => {
+        if (cur.length >= SKI_PUSH_MIN_COUNT) {
+          const gaps = cur.slice(1).map((p, k) => p.t - cur[k].t).sort((a, b) => a - b);
+          const m = gaps.length >> 1;
+          series.push({ tStart: cur[0].t, tEnd: cur[cur.length - 1].t, pushes: cur.length,
+            intervalS: +(gaps.length % 2 ? gaps[m] : (gaps[m - 1] + gaps[m]) / 2).toFixed(2) });
+        }
+        cur = [];
+      };
+      for (const p of sorted) {
+        if (cur.length && p.t - cur[cur.length - 1].t > SKI_PUSH_MAX_GAP_S) close();
+        cur.push(p);
+      }
+      close();
+      return series;
+    }
+
+    /* The stretch of each series in which a phone stride is part of the push-off: from one push interval
+       before the first counted push (a first push can be weaker than the gate: the reference day's first
+       push-off has a 7.4 rad/s peak 1.2 s before its first counted one, and a stride 0.76 s before it)
+       to SKI_PUSH_STRIDE_AFTER_S after the last. What linked-turns.js leaves out of the linked turns. */
+    function skiPushWindows(series) {
+      return (series || []).map(s => ({ tStart: +(s.tStart - SKI_PUSH_MAX_GAP_S).toFixed(2), tEnd: +(s.tEnd + SKI_PUSH_STRIDE_AFTER_S).toFixed(2) }));
+    }
+
+    /* The fix nearest `t` with a position, or null when none is within 1.5 s (a 1 Hz track). */
+    function skiPushFixNear(locRows, t) {
+      let best = null, bd = Infinity;
+      for (const r of locRows || []) {
+        if (!r || !Number.isFinite(r.t) || !Number.isFinite(r.latitude) || !Number.isFinite(r.longitude)) continue;
+        const d = Math.abs(r.t - t);
+        if (d < bd) { bd = d; best = r; }
+      }
+      return best && bd <= 1.5 ? best : null;
+    }
+
+    /**
+     * The starts: each push series followed, within SKI_START_TURN_MAX_S of its last push, by the first
+     * turn of a linked sequence. `sequences` as skiLinkedTurnsDay returns them (each with `run` and its
+     * turns' peaks in `edges`), read with the push windows, so no stride of the push-off is a turn.
+     * Times are from the first push: `pushS` to the last push, `firstTurnS` to the first turn, `splits`
+     * to every turn of the sequence in order. `lat`/`lon` where the first push was, when the GPS says.
+     */
+    function skiGateStarts(series, sequences, locRows) {
+      const seqs = (sequences || []).map((q, i) => ({ q, i }))
+        .filter(x => x.q && Array.isArray(x.q.edges) && x.q.edges.length);
+      const starts = [];
+      for (const s of series || []) {
+        const hit = seqs.find(x => x.q.edges[0].t > s.tEnd && x.q.edges[0].t - s.tEnd <= SKI_START_TURN_MAX_S);
+        if (!hit) continue;
+        const r2 = (v) => +v.toFixed(2);
+        const splits = hit.q.edges.map(e => r2(e.t - s.tStart));
+        const fix = skiPushFixNear(locRows, s.tStart);
+        starts.push({ run: hit.q.run, seq: hit.i, t: s.tStart, pushes: s.pushes, pushS: r2(s.tEnd - s.tStart),
+          firstTurnS: splits[0], turns: splits.length, splits,
+          lat: fix ? fix.latitude : null, lon: fix ? fix.longitude : null });
+      }
+      return starts;
+    }
+
+    function skiStartApartM(a, b) {
+      if (a.lat == null || b.lat == null || a.lon == null || b.lon == null) return null;
+      const rad = Math.PI / 180, earthM = 6371000;
+      const dy = (b.lat - a.lat) * rad * earthM;
+      const dx = (b.lon - a.lon) * rad * earthM * Math.cos(a.lat * rad);
+      return Math.hypot(dx, dy);
+    }
+
+    /**
+     * Starts that can be compared gate by gate: the same number of turns after the start and, where both
+     * have a position, no further apart than SKI_START_SAME_M. Each group lists its starts by their index
+     * in `starts`, names the one that reached its last turn soonest (`ref`, a reference and nothing more),
+     * and gives every start's split minus the reference's at each turn (`deltas[k][j]`, start k, turn j).
+     */
+    function skiGateCourses(starts) {
+      const list = (starts || []).map((s, i) => ({ s, i })).filter(x => x.s && Array.isArray(x.s.splits) && x.s.splits.length);
+      const groups = [];
+      for (const x of list) {
+        const g = groups.find(gr => gr.turns === x.s.splits.length && gr.members.every(m => {
+          const d = skiStartApartM(m.s, x.s);
+          return d == null || d <= SKI_START_SAME_M;
+        }));
+        if (g) g.members.push(x); else groups.push({ turns: x.s.splits.length, members: [x] });
+      }
+      return groups.filter(g => g.members.length >= 2).map(g => {
+        const last = g.turns - 1;
+        const ref = g.members.reduce((b, m) => (m.s.splits[last] < b.s.splits[last] ? m : b));
+        return {
+          turns: g.turns,
+          starts: g.members.map(m => m.i),
+          ref: ref.i,
+          deltas: g.members.map(m => m.s.splits.map((v, j) => +(v - ref.s.splits[j]).toFixed(2))),
+        };
+      });
+    }
+
+    return { SKI_PUSH_MIN_RADS, SKI_PUSH_MIN_SEP_S, SKI_PUSH_MAX_GAP_S, SKI_PUSH_MIN_COUNT, SKI_PUSH_STRIDE_AFTER_S, SKI_START_TURN_MAX_S, SKI_START_SAME_M, skiPolePushes, skiPushSeries, skiPushWindows, skiGateStarts, skiGateCourses };
+  })();
+  return { analyzeSkiDome, ...SkiLapCycles, ...SkiAgitation, ...SkiTurnRhythm, ...SkiEdgeLoad, ...SkiSessionReads, ...SkiGpsDay, ...SkiOutdoorRuns, ...SkiLinkedTurns, ...SkiPolePushes };
 })();
 
 /* ===== Training plan: history, scaffold and coach =========================== *
@@ -30920,9 +31090,19 @@ async function analyze(files) {
       /* And the load carried through those turns, from the accelerometer, which the cache drops too. */
       const loadV = LoamSki.skiLoadSeries(sensors.accel || [], sensors.gravity || []);
       skiBestLoad = LoamSki.skiLoadPerSecond(loadV);
+      /* The pole pushes the watch saw (pole-pushes.js), so a skating stride out of a start is not a
+         linked turn, and each start is timed to the turns after it. From the wrist's rotation rate,
+         which the cached render drops too. No watch: no pushes, and the read is as it was. */
+      const wristRows = (sensors.wrist || []).filter(r => r.t >= ride.start && r.t <= ride.end);
+      const pushSeries = wristRows.length ? LoamSki.skiPushSeries(LoamSki.skiPolePushes(wristRows)) : [];
       skiLinked = LoamSki.skiLinkedTurnsDay(
         yawV.length ? LoamSki.skiEdgeChanges(yawV, ride.start, ride.end) : [], sensors.location || [], counted,
-        loadV.length ? (chains) => LoamSki.skiChainsLoad(loadV, chains) : null);
+        loadV.length ? (chains) => LoamSki.skiChainsLoad(loadV, chains) : null, LoamSki.skiPushWindows(pushSeries));
+      if (skiLinked) {
+        skiLinked.watch = wristRows.length > 0;
+        skiLinked.starts = LoamSki.skiGateStarts(pushSeries, skiLinked.sequences, sensors.location || []);
+        skiLinked.courses = LoamSki.skiGateCourses(skiLinked.starts);
+      }
     }
 
     onProgress('saving to library');
@@ -49583,6 +49763,23 @@ const LOAM_NB = {
   'The phone is on your body, not your skis, so this is the rhythm of your turning and not of your edging: it says nothing about edge angle or carving. A skier who keeps the upper body quiet through short turns can read fewer turns than they made. Nothing here says which rhythm is right.':
     'Telefonen sitter på kroppen, ikke på skiene, så dette er rytmen i svingene dine og ikke i kantingen: den sier ingenting om kantvinkel eller carving. En skiløper som holder overkroppen rolig gjennom korte svinger kan få færre svinger enn de kjørte. Ingenting her sier hvilken rytme som er riktig.',
   'No linked sequences: no stretch of {n} turns in a row at speed.': 'Ingen sammenhengende serier: ingen strekning med {n} svinger på rad i fart.',
+  /* Starts and gate splits (pole-pushes.js). */
+  'Left out: {n} skating strides, where your watch recorded you pushing with your poles.':
+    'Utelatt: {n} skøytetak, der klokken registrerte at du skjøv fra med stavene.',
+  'pole pushes on the watch, then linked turns': 'stavtak på klokken, så sammenhengende svinger',
+  'Pushes': 'Stavtak',
+  'Pushing': 'Skjøv fra',
+  'First turn': 'Første sving',
+  'Last turn': 'Siste sving',
+  'Splits, {n} turns': 'Mellomtider, {n} svinger',
+  'time from the first push to each turn, against the start that reached its last turn soonest':
+    'tid fra første stavtak til hver sving, mot starten som nådde siste sving først',
+  '<strong>Starts</strong> are where your watch recorded {m} or more pole pushes in a row and linked turns followed. Times run from the first push: <strong>Pushing</strong> to the last push, <strong>First turn</strong> and <strong>Last turn</strong> to the first and last turns that followed. The phone counts turns, not gates, so turn 1 is the first gate only if the course starts with a turn. Your speed through the start is not shown: a few seconds of GPS is too coarse to tell two starts apart.':
+    '<strong>Starter</strong> er der klokken registrerte {m} eller flere stavtak på rad og sammenhengende svinger fulgte. Tidene regnes fra første stavtak: <strong>Skjøv fra</strong> til siste stavtak, <strong>Første sving</strong> og <strong>Siste sving</strong> til den første og siste svingen som fulgte. Telefonen teller svinger, ikke porter, så sving 1 er første port bare hvis løypa starter med en sving. Farten gjennom starten vises ikke: noen få sekunder med GPS er for grovt til å skille to starter fra hverandre.',
+  '<strong>Splits</strong> compare starts that were followed by the same number of turns from the same place, turn by turn. A start with a turn more or fewer is left out rather than matched to the wrong gate. Timed from the watch and the phone, not from timing beams, and not yet checked against a timing system.':
+    '<strong>Mellomtider</strong> sammenligner starter som ble fulgt av like mange svinger fra samme sted, sving for sving. En start med én sving mer eller mindre utelates i stedet for å bli sammenlignet med feil port. Tidtatt med klokken og telefonen, ikke med fotoceller, og ennå ikke kontrollert mot et tidtakingssystem.',
+  'No splits to compare: no two starts were followed by the same number of turns from the same place.':
+    'Ingen mellomtider å sammenligne: ingen to starter ble fulgt av like mange svinger fra samme sted.',
   'Pitch': 'Bratthet',
   'Rest of run': 'Resten av nedkjøringen',
   'pitch under the linked turns': 'bratthet under de sammenhengende svingene',
@@ -63629,6 +63826,28 @@ function renderSkiLinkedTurns(D) {
     <td>${b.speedMps != null ? U.speed(b.speedMps) : '—'}</td><td>${size(b.metresPerTurn)}</td>
     ${P ? `<td>${grade(P.sequences[b.seq])}</td>` : ''}
     <td>${loadAt(b.load)}</td><td>${sideG(b.load)}</td></tr>`).join('');
+  /* Starts and gate splits (pole-pushes.js): a run of pole pushes on the watch, then a linked
+     sequence. Timed in tenths: the watch samples at 25 Hz and the phone at 100 Hz, but a turn's peak
+     is not a gate, and nothing here has been checked against a timing system. */
+  const starts = Array.isArray(L.starts) ? L.starts : [];
+  const courses = Array.isArray(L.courses) ? L.courses : [];
+  const tenths = (v) => (v == null ? '—' : T('{s} s', { s: loamNum(v, 1) }));
+  const startRows = starts.map(s => `<tr data-ski-start=""><td>${T('Run {n}', { n: s.run })}${playable.has(s.seq)
+      ? ` <button type="button" class="ghost-btn" data-seq-replay="${s.seq}">${T('Replay')}</button>` : ''}</td><td>${at(s.t)}</td>
+    <td>${s.pushes}</td><td>${tenths(s.pushS)}</td><td>${tenths(s.firstTurnS)}</td><td>${s.turns}</td><td>${tenths(s.splits[s.splits.length - 1])}</td></tr>`).join('');
+  const courseTables = courses.map((c, ci) => {
+    const cols = c.starts.map(i => starts[i]);
+    const head = cols.map((s, j) => `<th>${T('Run {n}', { n: s.run })} · ${at(s.t)}${c.starts[j] === c.ref ? ` <span class="ski-dim">(${T('reference')})</span>` : ''}</th>`).join('');
+    const rows = Array.from({ length: c.turns }, (_, k) => `<tr><td>${k + 1}</td>${cols.map((s, j) => {
+      const dt = c.deltas[j][k];
+      const sign = c.starts[j] === c.ref ? '' : ` <span class="ski-dim">${dt > 0 ? '+' : dt < 0 ? '−' : '±'}${loamNum(Math.abs(dt), 1)}</span>`;
+      return `<td>${tenths(s.splits[k])}${sign}</td>`;
+    }).join('')}</tr>`).join('');
+    return `<div class="section-title" style="font-size:15px; margin-top:18px">${T('Splits, {n} turns', { n: c.turns })}
+        <span class="subtitle">${T('time from the first push to each turn, against the start that reached its last turn soonest')}</span></div>
+      <div class="ski-scroll"><table class="ski-runs" id="skiGateSplits${ci}" data-ski-course="${ci}">
+        <thead><tr><th>${T('Turn')}</th>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  }).join('');
   const notes = [
     d.sequences ? '' : T('No linked sequences: no stretch of {n} turns in a row at speed.', { n: LoamSki.SKI_LINK_MIN_TURNS }),
     T('<strong>A turn</strong> here is a change of turning direction about true vertical, counted from the phone with no calibration, and only while the GPS shows you moving at {speed} or more: walking and standing still alternate left and right as often as skiing does, so without the speed they cannot be told apart. <strong>Linked</strong> is {n} or more turns in a row, each the other way to the one before and no more than {gap} s after it. <strong>Spread</strong> is how much the time per turn varied inside the sequences, and <strong>size</strong> is the ground covered per turn at the speed you were going.',
@@ -63637,6 +63856,10 @@ function renderSkiLinkedTurns(D) {
       { m: U.dist(LoamSki.SKI_RUN_PITCH_M) }) : '',
     L.runs.some(r => r.load) ? T('<strong>Load at</strong> is where in the turn the sideways load centred, from one edge change (0%) to the next (100%): 50% is spread evenly, and above it the load came late. <strong>Sideways</strong> is the 90th percentile of the sideways force, in g, inside the sequences only, so the stops and slow stretches are not in it. Both need {n} linked turns, and show a dash with fewer. They describe the turns; they do not grade them.', { n: LoamSki.SKI_MIN_PROFILE_TURNS }) : '',
     d.spins ? T('Left out: {n} swings where your body turned much further than your path did, which is what a spin into or out of switch looks like.', { n: d.spins }) : '',
+    d.pushStrides ? T('Left out: {n} skating strides, where your watch recorded you pushing with your poles.', { n: d.pushStrides }) : '',
+    starts.length ? T('<strong>Starts</strong> are where your watch recorded {m} or more pole pushes in a row and linked turns followed. Times run from the first push: <strong>Pushing</strong> to the last push, <strong>First turn</strong> and <strong>Last turn</strong> to the first and last turns that followed. The phone counts turns, not gates, so turn 1 is the first gate only if the course starts with a turn. Your speed through the start is not shown: a few seconds of GPS is too coarse to tell two starts apart.', { m: LoamSki.SKI_PUSH_MIN_COUNT }) : '',
+    courses.length ? T('<strong>Splits</strong> compare starts that were followed by the same number of turns from the same place, turn by turn. A start with a turn more or fewer is left out rather than matched to the wrong gate. Timed from the watch and the phone, not from timing beams, and not yet checked against a timing system.')
+      : starts.length > 1 ? T('No splits to compare: no two starts were followed by the same number of turns from the same place.') : '',
     T('The phone is on your body, not your skis, so this is the rhythm of your turning and not of your edging: it says nothing about edge angle or carving. A skier who keeps the upper body quiet through short turns can read fewer turns than they made. Nothing here says which rhythm is right.'),
   ].filter(Boolean).map(p => `<p>${p}</p>`).join('');
   sec.innerHTML = `
@@ -63655,6 +63878,13 @@ function renderSkiLinkedTurns(D) {
         <thead><tr><th>${T('Run')}</th><th>${T('Started')}</th><th>${T('Turns')}</th><th>${T('Lasted')}</th><th>${T('Per turn')}</th><th>${T('Spread')}</th><th>${T('Speed')}</th><th>${T('Size')}</th>${P ? `<th>${T('Pitch')}</th>` : ''}<th>${T('Load at')}</th><th>${T('Sideways')}</th></tr></thead>
         <tbody>${bestRows}</tbody>
       </table></div>` : ''}
+      ${startRows ? `<div class="section-title" style="font-size:15px; margin-top:18px">${T('Starts')}
+        <span class="subtitle">${T('pole pushes on the watch, then linked turns')}</span></div>
+      <div class="ski-scroll"><table class="ski-runs" id="skiStarts">
+        <thead><tr><th>${T('Run')}</th><th>${T('Started')}</th><th>${T('Pushes')}</th><th>${T('Pushing')}</th><th>${T('First turn')}</th><th>${T('Turns')}</th><th>${T('Last turn')}</th></tr></thead>
+        <tbody>${startRows}</tbody>
+      </table></div>` : ''}
+      ${courseTables}
       ${d.load && d.load.meanProfile ? `<div class="section-title" style="font-size:15px; margin-top:18px">${T('When the load arrived')}
         <span class="subtitle">${T('the average of {n} linked turns, each stretched to the same length', { n: d.load.turns })}</span></div>
       <div id="skiLinkedLoadChart" class="chart" style="height:240px"></div>` : ''}
@@ -68386,7 +68616,7 @@ const LOAM_VERSION = '1.5.0';
    literal in the render, because it was hardcoded to 'August 2026' and would have gone stale
    silently at the next release: a version bump and a date that disagree is worse than no date. */
 const LOAM_RELEASED = 'September 2026';
-const LOAM_BUILD = '792c2e34c · 2026-12-01';
+const LOAM_BUILD = '66b982466 · 2026-12-01';
 const LOAM_WHATS_NEW = [
   { h: 'New', items: [
     /* 1.5 leads each section; what follows is earlier releases, kept because this sheet is the only
