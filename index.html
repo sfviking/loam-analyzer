@@ -4699,7 +4699,7 @@ function loamSeasonRequested(search, host) {
   </div>
   <section>
     <div class="section-title">
-      Cross-ride descent comparison
+      <span id="crossSummaryTitle">Cross-ride descent comparison</span>
       <span class="subtitle" id="crossSummarySubtitle"></span>
     </div>
     <div class="panel" id="crossSummaryPanel" style="padding:20px;"></div>
@@ -9521,6 +9521,131 @@ function displaySegmentRuns(D, mode) {
   return { mode: 'strava', runs, lapInfo: null, intervalInfo: null };
 }
 
+/* Comparison tags are temporary: their names and geometry must not enter the library or coach. */
+function importedComparisonTag(r, D) {
+  if (!r?.stravaSegmentId) return null;
+  const polyline = decimatePolyline(windowPolyline(D.sensors?.location || [], r.tStart, r.tEnd), 50);
+  if (polyline.length < 4) return null;
+  return { id: `strava:${r.stravaSegmentId}`, name: r.label, polyline,
+    clipStart: polyline[0], clipEnd: polyline[polyline.length - 1] };
+}
+
+/* Find whole passes in a cached recording, including climbs and windows spanning several descents.
+   Gate proximity alone is insufficient: require the existing directed containment/span test too. */
+function importedComparisonWindows(location, tag) {
+  const loc = (location || []).filter(p => Number.isFinite(p.t) && Number.isFinite(p.latitude) && Number.isFinite(p.longitude));
+  if (loc.length < 4) return [];
+  const poly = loc.map(p => [p.latitude, p.longitude]);
+  const starts = gatePasses(poly, tag.clipStart, SEG_CORRIDOR_M);
+  const ends = gatePasses(poly, tag.clipEnd, SEG_CORRIDOR_M);
+  const timeAt = f => {
+    const x = f * (loc.length - 1), i = Math.floor(x), j = Math.min(i + 1, loc.length - 1);
+    return loc[i].t + (loc[j].t - loc[i].t) * (x - i);
+  };
+  const windows = [];
+  for (const s of starts) {
+    const a = refineGateFrac(poly, Math.round(s.frac * (poly.length - 1)), tag.clipStart);
+    for (const e of ends) {
+      const b = refineGateFrac(poly, Math.round(e.frac * (poly.length - 1)), tag.clipEnd);
+      if (b.frac <= a.frac) continue;
+      const cut = polylineSliceFrac(poly, a.frac, b.frac).points;
+      if (!segmentOverlapMatches(segmentOverlap(cut, tag.polyline))) continue;
+      const tStart = timeAt(a.frac), tEnd = timeAt(b.frac);
+      if (tEnd <= tStart || windows.some(w => tStart < w.tEnd && w.tStart < tEnd)) continue;
+      windows.push({ tStart, tEnd });
+      break;
+    }
+  }
+  return windows;
+}
+
+function importedComparisonRow(row, D, tag) {
+  const location = D.sensors?.location;
+  if (!location?.length) return row;
+  const unreliable = dTurnSidesUnreliable(D);
+  const descents = importedComparisonWindows(location, tag).map(w => {
+    // The saved-lap clock expects evenly timed geometry and a matching 1 Hz speed series.
+    const lat = resample1Hz(location, w.tStart, w.tEnd, 'latitude');
+    const lon = resample1Hz(location, w.tStart, w.tEnd, 'longitude');
+    const polyline = decimatePolyline(lat.map((v, i) => [v, lon[i]]), 50);
+    const speed = resample1Hz(location, w.tStart, w.tEnd, 'speed');
+    const m = runMetrics(w, D), first = polyline[0], last = polyline[polyline.length - 1];
+    return { ...w, duration: w.tEnd - w.tStart, distance: m.distance, maxSpeed: m.maxSpeed, avgSpeed: m.avgSpeed, gradeAvg: null,
+      polyline, speed, latStart: first[0], lonStart: first[1], latEnd: last[0], lonEnd: last[1],
+      turns: (D.turns || []).filter(t => t.tPeak >= w.tStart && t.tPeak <= w.tEnd).map(t => ({
+        direction: t.direction, headingChg: t.headingChg, tRel: t.tPeak - w.tStart,
+        vPeak: t.vPeak, vExit: t.vExit, sidesUnreliable: unreliable, ...savedTurnLedgerFields(t),
+      })) };
+  });
+  return { ...row, descents };
+}
+
+async function importedComparisonHistory(r, D) {
+  const tag = importedComparisonTag(r, D);
+  if (!tag) return null;
+  const allRides = await listRides(), rows = [];
+  const self = allRides.find(row => row.id === D.libraryRideId) || {
+    id: null, filename: D.title, recordedAt: D.recordedAt || parseUTCFromFilename(D.title)?.toISOString(), sport: D.sport,
+  };
+  for (const row of allRides) {
+    if (row === self || isSkiSport(row.sport)) continue;
+    // Read one cache at a time; older/evicted caches still have their compact saved descents.
+    const cached = row.analysisKey ? await getCachedAnalysis(row.analysisKey) : null;
+    rows.push(cached?.data?.sensors?.location?.length ? importedComparisonRow(row, cached.data, tag) : row);
+  }
+  rows.push(importedComparisonRow(self, D, tag));
+  // Compact legacy rows can overlap the route yet miss a gate. Do not rank their full window.
+  const covered = rows.map(row => ({ ...row, descents: (row.descents || []).filter(d => {
+    const poly = d.segPolyline || d.polyline || [];
+    const a = closestApproachFrac(poly, tag.clipStart), b = closestApproachFrac(poly, tag.clipEnd);
+    return a.distM <= SEG_CORRIDOR_M && b.distM <= SEG_CORRIDOR_M && b.frac > a.frac;
+  }) }));
+  const members = buildTagMembers(tag, covered).map(m => {
+    // Full-window members do not enter buildTagMember's clipping branch. Use its reconstructed
+    // path length in that case too, so cached and compact rows measure the same ground.
+    const distance = m.distSeries?.[m.distSeries.length - 1];
+    return Number.isFinite(distance) && distance > 0
+      ? { ...m, distance, avgSpeed: distance / m.duration } : m;
+  });
+  return { tag, members };
+}
+
+let _importedComparisonGen = 0;
+async function compareImportedSegment(r, D, opts = {}) {
+  const gen = ++_importedComparisonGen;
+  let history;
+  const button = opts.button, label = button?.textContent;
+  if (button) { button.disabled = true; button.textContent = loamT('Finding previous runs…'); }
+  try { history = await importedComparisonHistory(r, D); }
+  catch (e) { console.warn('segment history lookup failed', e); alert(loamT('Could not read local segment history. Please try again.')); return; }
+  finally { if (button) { button.disabled = false; button.textContent = label; } }
+  if (!history || gen !== _importedComparisonGen || _runsD !== D) return;
+  const { tag, members } = history;
+  if (members.length < 2) {
+    alert(loamT('No previous matching runs in your local analyses. Open an older session covering this segment, then try again.'));
+    return;
+  }
+  const perRide = members.map(m => ({ file: m.file, descents: [m] }));
+  const mean = key => members.reduce((sum, m) => sum + m[key], 0) / members.length;
+  const cluster = { members, centroidLatStart: mean('latStart'), centroidLonStart: mean('lonStart'),
+    centroidLatEnd: mean('latEnd'), centroidLonEnd: mean('lonEnd') };
+  _crossReturnView = opts.returnTo === 'segment' ? 'segment' : 'ride';
+  _crossReturnScroll = window.scrollY;
+  hide('results'); hide('segmentPage'); hide('coachSection'); show('crossResults');
+  try { formStopAnim(); } catch (_) {}
+  document.getElementById('crossBackBar')?.classList.remove('hidden');
+  const back = document.getElementById('crossBackBtn');
+  if (back) back.textContent = '← ' + loamT('Back to {name}', { name: r.label });
+  renderCrossRide({ perRide, clusters: [cluster], title: 'Segment comparison' });
+  renderLeaderboardSummary(tag, members);
+  const subtitle = document.getElementById('crossSummarySubtitle');
+  if (subtitle) subtitle.textContent = loamT('Local recordings of {name} · GPS boundaries are approximate', { name: tag.name });
+  setStatus(loamT('Comparing "{name}" across {n} {sessions}', {
+    name: tag.name, n: members.length, sessions: lexNounT(sportsLex(members.map(m => m.sport)), { plural: true }),
+  }), true);
+  window.scrollTo(0, 0);
+}
+
 let _runsMode = 'auto';
 
 /* The segmentation the PANEL shows. On a run, Auto shows Segment Start/End marks as REPS: there they
@@ -11056,7 +11181,7 @@ function drawRuns() {
             ? (netElev[index] >= 0 ? '+' : '\u2212') + U.elev(Math.abs(netElev[index])) : '\u2014'}</td>`
           + (anyTopo ? `<td class="run-topo" data-l="Topo" data-s="${topoWord}">${runProfiles[index] ? topoSparkSvg(runProfiles[index], topoRange) : '\u2014'}</td>` : '')
         : `<td data-l="Drop" data-s="Drop">${m.drop != null ? U.elev(m.drop) : '—'}</td>`}
-      <td class="descent-row-actions">${r.stravaSegmentId ? escapeHtml(loamT('Imported from Strava')) : `<details class="trail-actions" data-detailed-stay-closed><summary aria-label="${loamT(footSport ? 'Segment actions' : 'Trail actions')} ${r.n}"><span class="ta-label">${loamT(footSport ? 'Segment actions' : 'Trail actions')}</span><span class="ta-dots" aria-hidden="true">\u22ef</span></summary><button type="button" class="run-rename" data-idx="${r.n - 1}" title="${loamT('Rename this {row}', { row: rowNounT(nounSingular) })}" aria-label="${loamT('Rename {row} {n}', { row: rowNounT(nounSingular), n: r.n })}">${loamT('Rename')}</button>${skipToggle}${actions}</details>`}</td>
+      <td class="descent-row-actions">${r.stravaSegmentId ? `<button type="button" data-act="compare-imported" data-idx="${r.n - 1}">${escapeHtml(loamT('Compare previous runs'))}</button>` : `<details class="trail-actions" data-detailed-stay-closed><summary aria-label="${loamT(footSport ? 'Segment actions' : 'Trail actions')} ${r.n}"><span class="ta-label">${loamT(footSport ? 'Segment actions' : 'Trail actions')}</span><span class="ta-dots" aria-hidden="true">\u22ef</span></summary><button type="button" class="run-rename" data-idx="${r.n - 1}" title="${loamT('Rename this {row}', { row: rowNounT(nounSingular) })}" aria-label="${loamT('Rename {row} {n}', { row: rowNounT(nounSingular), n: r.n })}">${loamT('Rename')}</button>${skipToggle}${actions}</details>`}</td>
       <td class="run-break" aria-hidden="true"></td></tr>`;
   }).join('');
   document.querySelectorAll('#runsTable tbody tr').forEach(tr => {
@@ -11086,6 +11211,7 @@ function drawRuns() {
     btn.onclick = (e) => {
       e.stopPropagation();
       const r = runs[+btn.dataset.idx];
+      if (r?.stravaSegmentId && btn.dataset.act === 'compare-imported') { compareImportedSegment(r, D, { button: btn }); return; }
       if (!r || !r.src) return;
       /* The compare flow talks about the LIBRARY ("drop another run covering this segment"), so hand
          it this activity's noun and this panel's row noun rather than letting it default to MTB. */
@@ -11561,6 +11687,12 @@ async function renderSegPast(r, D) {
   host.classList.add('hidden');
   host.innerHTML = '';
   if (isSkiSport(displaySport(D))) return;
+  if (r?.stravaSegmentId) {
+    host.innerHTML = `<button type="button" class="seg-back past-compare">${loamT('Compare previous runs')}</button><p class="past-note">${loamT('Matches recordings analyzed on this device. Open an older session to include it.')}</p>`;
+    host.querySelector('button').onclick = e => compareImportedSegment(r, D, { returnTo: 'segment', button: e.currentTarget });
+    host.classList.remove('hidden');
+    return;
+  }
   const src = r && r.src;
   const tagId = src && src.autoTag ? src.autoTag.taggedSegmentId : null;
   if (tagId == null) return;
@@ -32400,7 +32532,7 @@ function renderSegmentPRCard(hostId, pr, previous, members, labels) {
   host.classList.remove('hidden');
 }
 
-function renderCrossRide({ perRide, clusters }) {
+function renderCrossRide({ perRide, clusters, title = 'Cross-ride descent comparison' }) {
   if (perRide.some(r => isSkiSport(r.sport) || (r.descents || []).some(d => isSkiSport(d.sport)))) {
     hide('crossResults');
     if (_lastRender && isSkiSport(displaySport(_lastRender.D))) show('results'); else show('dropzone');
@@ -32413,6 +32545,8 @@ function renderCrossRide({ perRide, clusters }) {
      A host that sets `window.LOAM_LANG` after load therefore left this whole page under an English
      masthead. Idempotent and a no-op unless the language has changed since it last ran. */
   localizeStaticChrome();
+  const heading = document.getElementById('crossSummaryTitle');
+  if (heading) heading.textContent = loamT(title);
   /* Tear down any Leaflet gain/loss maps from a prior render before the container is rebuilt. */
   for (const mp of _crossDeltaMaps) { try { mp.remove(); } catch (e) {} }
   _crossDeltaMaps = [];
@@ -32658,7 +32792,7 @@ function renderCrossRide({ perRide, clusters }) {
         <td>${U.dist(m.distance)}${(m.distanceGps != null && Math.abs(m.distanceGps - m.distance) >= 5) ? ` <span style="color:var(--text-muted); font-size:10px;">${loamT('(GPS {dist})', { dist: U.dist(m.distanceGps) })}</span>` : ''}</td>
         <td>${foot ? U.pace(m.avgSpeed) : U.speed(m.avgSpeed)}</td>
         <td>${foot ? U.pace(memberBestFiveSecondSpeed(m)) : U.speed(m.maxSpeed)}</td>
-        <td>${m.gradeAvg.toFixed(1)}%</td>
+        <td>${Number.isFinite(m.gradeAvg) ? m.gradeAvg.toFixed(1) + '%' : '—'}</td>
       </tr>`;
     const cmpBody = section.querySelector(`#crossCmpBody_${ci}`);
     const cmpSort = section.querySelector(`#crossSort_${ci}`);
@@ -44389,6 +44523,13 @@ function setLoamAthlete(patch) {
    number, so `analyzer/core/i18n/analyzer-nb.test.js` fails on any entry whose placeholders do not
    match its English key's. */
 const LOAM_NB = {
+  'Could not read local segment history. Please try again.': 'Kunne ikke lese lokal segmenthistorikk. Prøv igjen.',
+  'Finding previous runs…': 'Finner tidligere runder…',
+  'Segment comparison': 'Segmentsammenligning',
+  'Compare previous runs': 'Sammenlign tidligere runder',
+  'Matches recordings analyzed on this device. Open an older session to include it.': 'Finner opptak analysert på denne enheten. Åpne en eldre økt for å ta den med.',
+  'No previous matching runs in your local analyses. Open an older session covering this segment, then try again.': 'Ingen tidligere matchende runder i dine lokale analyser. Åpne en eldre økt som dekker segmentet, og prøv igjen.',
+  'Local recordings of {name} · GPS boundaries are approximate': 'Lokale opptak av {name} · GPS-grensene er omtrentlige',
   'Imported segments': 'Importerte segmenter',
   'Imported from Strava': 'Importert fra Strava',
   ' · selected from Strava · GPS boundaries are approximate': ' · valgt fra Strava · GPS-grenser er omtrentlige',
@@ -60366,7 +60507,9 @@ function mpRunCardHTML(r, M) {
   const hasTurns = r.turns.length > 0;
   const gate = tag ? tagLapGate(tag) : null;
   let actions = '';
-  if (r.src) {
+  if (r.stravaSegmentId) {
+    actions = `<button type="button" class="mp-btn mp-btn-small" data-act="compare-imported" data-i="${r.i}">${escapeHtml(loamT('Compare previous runs'))}</button>`;
+  } else if (r.src) {
     actions = (tag
       ? (gate === 'compare' ? `<button type="button" class="mp-btn mp-btn-small" data-act="compare" data-i="${r.i}">${escapeHtml(loamT('Compare laps'))}</button>` : '')
         + `<button type="button" class="mp-btn mp-btn-small mp-btn-ghost" data-act="tag" data-i="${r.i}">${escapeHtml(loamT('Retag'))}</button>`
@@ -60782,6 +60925,7 @@ function wireMtbPage(host, D, M) {
         const map = document.getElementById('map');
         if (map && map.scrollIntoView) map.scrollIntoView({ behavior: 'smooth', block: 'center' });
       } else if (act === 'open') openSegmentPage(r, D, null, 'corners');
+      else if (act === 'compare-imported' && r.stravaSegmentId) compareImportedSegment(r, D, { button: btn });
       else if (act === 'compare' && r.src) compareWithPastLaps(r.src, { sport: displaySport(D), rowNoun: M.mode === 'laps' ? 'lap' : 'descent' });
       else if (act === 'tag' && r.src) promptTagDescent(r.src, D.libraryRideId);
     };
@@ -68717,7 +68861,7 @@ const LOAM_VERSION = '1.5.0';
    literal in the render, because it was hardcoded to 'August 2026' and would have gone stale
    silently at the next release: a version bump and a date that disagree is worse than no date. */
 const LOAM_RELEASED = 'September 2026';
-const LOAM_BUILD = 'b70da16c3 · 2026-12-05';
+const LOAM_BUILD = '9cc7ade82 · 2026-12-05';
 const LOAM_WHATS_NEW = [
   { h: 'New', items: [
     /* 1.5 leads each section; what follows is earlier releases, kept because this sheet is the only
