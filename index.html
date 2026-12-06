@@ -6749,7 +6749,7 @@ function rowNounT(noun, plural) { return loamT(plural ? noun + 's' : noun); }
    name in the reader's language. Every display site goes through here, because the pattern it
    replaces (`runLabel(r.tStart) || r.label`) was spelled out at a dozen call sites and half of them
    were left English while the runs table beside them was translated. */
-function runDisplayLabel(r) { return (r && runLabel(r.tStart)) || runDefaultLabelT(r && r.label); }
+function runDisplayLabel(r) { return r?.stravaSegmentId ? r.label : (r && runLabel(r.tStart)) || runDefaultLabelT(r && r.label); }
 function runDefaultLabelT(label) {
   const m = /^(Lap|Run|Descent|Rep) (\d+)$/.exec(label || '');
   if (!m) return label;
@@ -9480,6 +9480,47 @@ function segmentRuns(D, mode) {
   return { mode: chosen, runs, lapInfo, intervalInfo };
 }
 
+/* Selected Strava windows are a display overlay over the local recording. Never add them to D,
+   annotations, taggedSegments, cached renders or coach history: disconnect clears their native
+   store, and the ordinary segmentRuns(D, 'auto') remains entirely based on Loam's own data. */
+function importedSegmentWindows(D, sessionName, segments) {
+  if (!D || !sessionName || !Array.isArray(segments)) return [];
+  const fitName = /\.fit$/i.test(sessionName) ? sessionName : sessionName + '.fit';
+  if (D.title !== loamCsvName(sessionName) && D.title !== fitName) return [];
+  const epoch = Number.isFinite(D.phoneStartUnix) ? D.phoneStartUnix
+    : D.recordedAt ? Date.parse(D.recordedAt) / 1000 : parseUTCFromFilename(D.title)?.getTime() / 1000;
+  if (!Number.isFinite(epoch)) return [];
+  const location = D.sensors?.location || [], seen = new Set(), out = [];
+  for (const segment of segments) {
+    if (!Number.isSafeInteger(segment.id) || segment.id <= 0 || typeof segment.name !== 'string') continue;
+    for (const w of segment.windows || []) {
+      if (!Number.isFinite(w.start) || !Number.isFinite(w.end) || w.end <= w.start) continue;
+      let tStart = w.start - epoch, tEnd = w.end - epoch;
+      const key = `${segment.id}:${w.start}:${w.end}`;
+      /* A chosen segment can start before the auto-detected riding window. The available GPS
+         samples, already cropped when the athlete trims, are the bounds here. The filename clock
+         has whole-second precision; tolerate that rounding at the first/last GPS fix only. */
+      const first = location[0]?.t, last = location[location.length - 1]?.t;
+      if (seen.has(key) || !Number.isFinite(first) || !Number.isFinite(last)
+          || tStart < first - 1 || tEnd > last + 1) continue;
+      tStart = Math.max(tStart, first); tEnd = Math.min(tEnd, last);
+      if (location.filter(p => p.t >= tStart && p.t <= tEnd).length < 2) continue;
+      seen.add(key);
+      out.push({ tStart, tEnd, label: segment.name, stravaSegmentId: segment.id });
+    }
+  }
+  return out.sort((a, b) => a.tStart - b.tStart || a.tEnd - b.tEnd || a.stravaSegmentId - b.stravaSegmentId);
+}
+function currentImportedSegmentWindows(D) {
+  return importedSegmentWindows(D, window.LOAM_SESSION_NAME, window.LOAM_IMPORTED_STRAVA_SEGMENTS);
+}
+function displaySegmentRuns(D, mode) {
+  if (mode !== 'strava') return segmentRuns(D, mode);
+  const runs = currentImportedSegmentWindows(D).map((r, i) => ({ ...r, n: i + 1,
+    polyline: windowPolyline(D.sensors.location, r.tStart, r.tEnd), metrics: runMetrics(r, D), src: null }));
+  return { mode: 'strava', runs, lapInfo: null, intervalInfo: null };
+}
+
 let _runsMode = 'auto';
 
 /* The segmentation the PANEL shows. On a run, Auto shows Segment Start/End marks as REPS: there they
@@ -9552,8 +9593,13 @@ function renderRunsPanel(D) {
   if (sec) delete sec.dataset.runsPicked;
   const sel = document.getElementById('runsMode');
   syncIntervalsOption(sel, D);
+  sel?.querySelector('option[value="strava"]')?.remove();
+  if (sel && currentImportedSegmentWindows(D).length) {
+    sel.add(new Option(loamT('Imported segments'), 'strava'));
+    _runsMode = 'strava';
+  }
   if (sel) {
-    sel.value = 'auto';
+    sel.value = _runsMode;
     sel.onchange = () => {
       _runsMode = sel.value;
       if (sec) sec.dataset.runsPicked = '1';
@@ -10390,7 +10436,7 @@ function drawRunsEmpty(mode) {
   if (_runsMode === 'auto') { hide('runsSection'); nav(); return; }
   show('runsSection');
   wireRunsFold();
-  const nounTitle = mode === 'descents' ? 'Descents' : mode === 'laps' ? 'Laps' : mode === 'intervals' ? 'Reps' : 'Runs';
+  const nounTitle = mode === 'strava' ? 'Imported segments' : mode === 'descents' ? 'Descents' : mode === 'laps' ? 'Laps' : mode === 'intervals' ? 'Reps' : 'Runs';
   const t = document.getElementById('runsTitle'); if (t) t.textContent = loamT(nounTitle);
   const what = _runsMode === 'laps' ? loamT('repeated loops of the same ground')
     : _runsMode === 'descents' ? loamT('sustained descents')
@@ -10719,7 +10765,7 @@ function drawRuns() {
      (which act on savedDescents) read these module vars, same as the old Descents section did. */
   currentSavedDescents = D.savedDescents || null;
   currentLibraryRideId = D.libraryRideId;
-  const { mode, runs, lapInfo } = segmentRuns(D, runsPanelMode(D));
+  const { mode, runs, lapInfo } = displaySegmentRuns(D, runsPanelMode(D));
   setRunsModeAttr(mode);
   if (!runs.length) { drawRunsEmpty(mode); return; }
   /* Read once for the whole table: the rider's "not a trail" marks, as time windows, so a mark made
@@ -10730,7 +10776,7 @@ function drawRuns() {
   /* Title and count-noun follow the segmentation MODE (the row noun), not the sport, so the panel
      never reads "N runs (descents)": descents -> Descents, laps -> Laps, marks -> Runs. */
   const nounSingular = runsRowNoun(mode);
-  const nounTitle = mode === 'descents' ? 'Descents' : mode === 'laps' ? 'Laps' : mode === 'intervals' ? 'Reps' : 'Runs';
+  const nounTitle = mode === 'strava' ? 'Imported segments' : mode === 'descents' ? 'Descents' : mode === 'laps' ? 'Laps' : mode === 'intervals' ? 'Reps' : 'Runs';
   { const t = document.getElementById('runsTitle');
     if (t) t.textContent = loamT(mode === 'descents' && hasSkiDayTable(D) ? 'Compare runs' : nounTitle); }
   /* Every word below that names the SPORT comes from here. The row noun above names the MODE. */
@@ -10771,6 +10817,7 @@ function drawRuns() {
        source here is the fix; renaming the rows to "Segment" would collide with "Name this
        segment", "Tagged segments", and "your fastest lap of this segment", which all mean the
        cross-ride stretch. */
+    if (mode === 'strava') s += loamT(' · selected from Strava · GPS boundaries are approximate');
     if (mode === 'marks') s += loamT(' from your Segment Start/End taps');
     /* Say where the reps came from and what was left out, so a warm-up that was dropped is visible
        as a decision rather than as a missing row. */
@@ -10998,7 +11045,7 @@ function drawRuns() {
        data-l supplies the metric labels when the table reflows into cards. */
     return `<tr data-idx="${r.n - 1}" class="${opensSeg ? 'opens-detail' : ''}" style="cursor:pointer;">
       <td class="run-num">${r.n}</td><td class="run-name" data-n="${r.n}" style="text-align:left;"${skipped ? ' data-skipped="1"' : ''}><span class="run-title">${escapeHtml(label)}${badge}${impliedBadge}${skipBadge}${mapNameBadge}</span>${opensSeg ? `<span class="run-open" title="${footSport ? loamT('Open this row') : loamT('Open this run\'s corners')}" aria-hidden="true">›</span>` : ''}</td>
-      <td data-l="Time" data-s="${timeShort}" ${mode !== 'intervals' && m.duration === bestTime ? hi : ''}>${fmtDuration(m.duration)}</td>
+      <td data-l="Time" data-s="${timeShort}" ${!['intervals', 'strava'].includes(mode) && m.duration === bestTime ? hi : ''}>${fmtDuration(m.duration)}</td>
       <td data-l="Dist" data-s="${distShort}">${trackDists[index]
         ? `${trackDists[index].snapped ? trackDists[index].snapped + ' m' : U.dist(trackDists[index].meters)} <span style="color:var(--text-muted); font-size:10px;">${loamT('(track · GPS {dist})', { dist: U.dist(m.distance) })}</span>`
         : U.dist(m.distance)}</td>
@@ -11009,7 +11056,7 @@ function drawRuns() {
             ? (netElev[index] >= 0 ? '+' : '\u2212') + U.elev(Math.abs(netElev[index])) : '\u2014'}</td>`
           + (anyTopo ? `<td class="run-topo" data-l="Topo" data-s="${topoWord}">${runProfiles[index] ? topoSparkSvg(runProfiles[index], topoRange) : '\u2014'}</td>` : '')
         : `<td data-l="Drop" data-s="Drop">${m.drop != null ? U.elev(m.drop) : '—'}</td>`}
-      <td class="descent-row-actions"><details class="trail-actions" data-detailed-stay-closed><summary aria-label="${loamT(footSport ? 'Segment actions' : 'Trail actions')} ${r.n}"><span class="ta-label">${loamT(footSport ? 'Segment actions' : 'Trail actions')}</span><span class="ta-dots" aria-hidden="true">\u22ef</span></summary><button type="button" class="run-rename" data-idx="${r.n - 1}" title="${loamT('Rename this {row}', { row: rowNounT(nounSingular) })}" aria-label="${loamT('Rename {row} {n}', { row: rowNounT(nounSingular), n: r.n })}">${loamT('Rename')}</button>${skipToggle}${actions}</details></td>
+      <td class="descent-row-actions">${r.stravaSegmentId ? escapeHtml(loamT('Imported from Strava')) : `<details class="trail-actions" data-detailed-stay-closed><summary aria-label="${loamT(footSport ? 'Segment actions' : 'Trail actions')} ${r.n}"><span class="ta-label">${loamT(footSport ? 'Segment actions' : 'Trail actions')}</span><span class="ta-dots" aria-hidden="true">\u22ef</span></summary><button type="button" class="run-rename" data-idx="${r.n - 1}" title="${loamT('Rename this {row}', { row: rowNounT(nounSingular) })}" aria-label="${loamT('Rename {row} {n}', { row: rowNounT(nounSingular), n: r.n })}">${loamT('Rename')}</button>${skipToggle}${actions}</details>`}</td>
       <td class="run-break" aria-hidden="true"></td></tr>`;
   }).join('');
   document.querySelectorAll('#runsTable tbody tr').forEach(tr => {
@@ -11089,7 +11136,7 @@ function drawRuns() {
   drawRunsOverlay(runs, D);
   /* Reps are not laps of one course: a 90 s rep and a 6 min rep have no "time lag" to align, and the
      shortest is not the fastest. So intervals mode draws no lag chart and highlights no best time. */
-  drawRunsDtw(mode === 'intervals' ? [] : runs, D);
+  drawRunsDtw(['intervals', 'strava'].includes(mode) ? [] : runs, D);
   setupPlayByPlay(runs, D, nounSingular);
   setupGhostRace(runs, D, nounSingular);
   /* Run mode (Auto/Descents/Laps) can change whether a comparable lap exists, so refresh the nav's
@@ -11300,7 +11347,7 @@ function openSegmentPage(r, D, focusN, landing) {
      ledger cell formats with U.speedNum (m/s in), so convert back. The viewed run
      matches by time window, not identity: segmentRuns rebuilds objects each call. */
   let segRunsList = null;
-  try { segRunsList = segmentRuns(D, runsPanelMode(D)).runs || null; } catch (e) { segRunsList = null; }
+  try { segRunsList = displaySegmentRuns(D, runsPanelMode(D)).runs || null; } catch (e) { segRunsList = null; }
   let segDeltas = null;
   try {
     const me = (segRunsList || []).find(o => o.tStart === r.tStart && o.tEnd === r.tEnd) || r;
@@ -11377,7 +11424,7 @@ function openSegmentPage(r, D, focusN, landing) {
      a no-op on a display:none section, and sendCoach still made the paid call and streamed the reply
      into a hidden thread. Nothing visibly happened, and on the bundled key it also spent one of the
      day's questions. Back and any fresh render send it home, exactly as with the replay. */
-  if (coach && _segCoachWasVisible) {
+  if (coach && _segCoachWasVisible && !r.stravaSegmentId) {
     if (!_segCoachHome) _segCoachHome = { parent: coach.parentNode, next: coach.nextElementSibling };
     document.getElementById('segmentPage').appendChild(coach);
   }
@@ -11417,7 +11464,7 @@ function renderSegFade(r, D) {
   const isMe = (o) => o.tStart === r.tStart && o.tEnd === r.tEnd;
   let laps = [];
   try {
-    const { runs } = segmentRuns(D, runsPanelMode(D));
+    const { runs } = displaySegmentRuns(D, runsPanelMode(D));
     laps = (runs || []).filter(o => isMe(o) || runsSameSegment(r, o, D));
   } catch (e) { laps = []; }
   if (laps.length < 2) { host.classList.add('hidden'); host.innerHTML = ''; return; }
@@ -15199,7 +15246,7 @@ function formTurnSegmentRun(D, turn) {
 }
 function formTurnSegmentLabel(D, turn) {
   const run = formTurnSegmentRun(D, turn);
-  return run ? (runDisplayLabel(run)) : null;
+  return run && !run.stravaSegmentId ? (runDisplayLabel(run)) : null;
 }
 
 /* The facts behind the WHOLE-SEGMENT question, in the athlete's units, converted here for the same
@@ -15208,6 +15255,7 @@ function formTurnSegmentLabel(D, turn) {
    that this trail is tighter (or more open) than the rest of the day, which is precisely the contrast
    a pooled median destroys -- and the question labels them as contrast, never as this segment. */
 function formSegmentCoachFacts(D, run, S) {
+  if (run?.stravaSegmentId) return null;
   const fin = (v) => (typeof v === 'number' && isFinite(v)) ? v : null;
   const m = (run && run.metrics) || {};
   const turns = formSegmentTurns(D, run);
@@ -15276,6 +15324,7 @@ function formSegmentCoachFacts(D, run, S) {
 function formCoachSync(D, turn, run) {
   const btn = document.getElementById('formAskCoach');
   if (!btn) return;
+  if (run?.stravaSegmentId || _formScopeRun?.stravaSegmentId) { btn.classList.add('hidden'); return; }
   let label = null;
   try {
     if (turn) {
@@ -15292,6 +15341,7 @@ function formCoachSync(D, turn, run) {
    auto-explaining each corner would turn stepping through a ride into a per-corner billing event on
    a key that ships inside the build. */
 function formAskCoach() {
+  if (_form?.run?.stravaSegmentId || _formScopeRun?.stravaSegmentId) return;
   if (!_form || !_form.S) return;
   if (!_form.turn && !_form.run) return;
   if (!coachState) return;
@@ -44339,6 +44389,9 @@ function setLoamAthlete(patch) {
    number, so `analyzer/core/i18n/analyzer-nb.test.js` fails on any entry whose placeholders do not
    match its English key's. */
 const LOAM_NB = {
+  'Imported segments': 'Importerte segmenter',
+  'Imported from Strava': 'Importert fra Strava',
+  ' · selected from Strava · GPS boundaries are approximate': ' · valgt fra Strava · GPS-grenser er omtrentlige',
   'See the idea': 'Se øvelsen',
   'A sketch of linked, rounded turns down a slope': 'En skisse av sammenhengende, runde svinger ned en bakke',
   'Illustration only. Adapt your turns to the slope and other skiers.': 'Kun en illustrasjon. Tilpass svingene til bakken og andre skiløpere.',
@@ -59959,7 +60012,7 @@ function mtbPageModel(D) {
   const inRide = (t) => t >= ride.start && t <= ride.end;
   const sidesBad = !!sidesUnreliableFor(D);
   const sport = displaySport(D);
-  const seg = segmentRuns(D, runsPanelMode(D));
+  const seg = displaySegmentRuns(D, runsPanelMode(D));
   const mode = seg.mode;
   const skipWins = skippedRunWindows(D);
   const turnsAll = D.turns || [];
@@ -60556,7 +60609,7 @@ function mpTrustHTML(D, M) {
     </section>`;
 }
 function mtbPageHTML(D, M) {
-  const runsNoun = M.mode === 'laps' ? loamT('Laps') : M.mode === 'marks' ? loamT('Runs') : M.mode === 'intervals' ? loamT('Reps') : loamT('Descents');
+  const runsNoun = M.mode === 'strava' ? loamT('Imported segments') : M.mode === 'laps' ? loamT('Laps') : M.mode === 'marks' ? loamT('Runs') : M.mode === 'intervals' ? loamT('Reps') : loamT('Descents');
   const cards = M.runs.map(r => mpRunCardHTML(r, M)).join('');
   const skills = `<section id="mpSkills" class="mp-section" aria-label="${escapeHtml(loamT('Skills'))}">
       ${mpSectionHead(escapeHtml(loamT('Skills')), escapeHtml(loamT('The same ride, grouped by what you would practise: cornering, jumping, keeping speed.')))}
@@ -65472,6 +65525,7 @@ function renderAllRoad(D) {
     renderRoadZones(D);
   }
   if (D.quadrants) { show('roadQuadrantSection'); renderRoadQuadrant(D); }
+  if (currentImportedSegmentWindows(D).length) renderRunsPanel(D);
   renderRoadLaps(D);
   if (D.laps && D.laps.length >= 2) show('roadLapsSection');
   /* The road view had every other path's heart-rate panel missing, and it is the sport with the
@@ -68663,7 +68717,7 @@ const LOAM_VERSION = '1.5.0';
    literal in the render, because it was hardcoded to 'August 2026' and would have gone stale
    silently at the next release: a version bump and a date that disagree is worse than no date. */
 const LOAM_RELEASED = 'September 2026';
-const LOAM_BUILD = '48a460d67 · 2026-12-05';
+const LOAM_BUILD = 'b70da16c3 · 2026-12-05';
 const LOAM_WHATS_NEW = [
   { h: 'New', items: [
     /* 1.5 leads each section; what follows is earlier releases, kept because this sheet is the only
