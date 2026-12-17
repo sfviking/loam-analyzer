@@ -882,9 +882,16 @@
   #formReviewPicks { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; font-size:13px; }
   #formReviewPicks button, #formReference { min-height:44px; }
   #formReplaySection .form-replay-grid { scroll-margin-top: 64px; }
-  .form-replay-stage { min-width: 0; }
-  .form-transport { margin-top: 10px; }
-  .form-transport #formPlay { min-height: 44px; min-width: 132px; }
+  .form-replay-stage { min-width: 0; container-type: inline-size; }
+  .form-transport { margin-top: 10px; flex-wrap: wrap; gap: 8px; }
+  .form-transport select { min-height: 44px; }
+  @container (min-width: 481px) { .form-transport #formPlay { min-width: 132px; } }
+  @container (max-width: 480px) {
+    .form-transport #formScrub { order: -1; flex: 1 0 100%; min-width: 0; margin: 0; height: 26px; }
+    .form-transport #formPlay { flex: 1; min-width: 88px; white-space: normal; padding: 5px 7px; }
+    .form-transport select { padding-inline: 6px 19px; background-position: right 6px center; }
+  }
+  .form-transport #formPlay { min-height: 44px; }
   /* Corner pickers, lap traces, ghost and wrist toggles and the tilt-needle legend all describe a
      TURN; on a jump they were turn chips sitting over a bike in the air (owner report, 2026-10-10).
      `data-replay` is set by each formSelect* function. */
@@ -4276,7 +4283,7 @@ function loamSeasonRequested(search, host) {
            to..." came out with its middle translated and its two ends English. localizeStaticChrome
            replaces the whole run instead. -->
       <div class="dim analysis-explanation form-turn-only" style="font-size:12px; margin-top:6px;"><span id="formPictureLead">Use Lap differences to compare the same corner across laps in this recording. Most scrubbed highlights speed loss within one corner; it does not identify a mistake.</span><span id="formPictureLeadSki" class="hidden">Use Lap differences to compare the same turn across runs in this recording.</span>
-        <details class="caveat-more"><summary>Every part of the picture</summary><span id="formPictureMore">The figure is a schematic driven by phone tilt. The pale needle marks peak tilt change; the head needle shows relative AirPods movement with drift removed. The map locates the recording, not a precise line through the terrain. GPS speed traces and corner speeds from a FIT file may differ.</span></details>
+        <details class="caveat-more"><summary>Every part of the picture</summary><span id="formPictureMore">The figure and the trace below it follow phone tilt. The pale mark shows peak tilt. The helmet arrow shows relative AirPods movement with drift removed. The scenery is illustrative. The map locates the recording, not a precise line through the terrain. GPS speed traces and corner speeds from a FIT file may differ.</span></details>
       </div>
     </div>
   </section>
@@ -14012,8 +14019,11 @@ function jumpReplayPose(J, t, v) {
   const air = t >= J.tStart && t < J.tEnd;
   const load = t < J.tStart ? Math.sin(Math.PI * Math.max(0, 1 + (t - J.tStart) / 0.35)) : 0;
   const settle = t >= J.tEnd && exit < 0.4 ? Math.sin(Math.PI * exit / 0.4) * Math.exp(-3 * exit) : 0;
-  return { x: G.x(t), y: 190 - (air ? G.peak * 4 * u * (1-u) : 0), pitch: air ? -12 * Math.sin(2 * Math.PI * u) : 0,
-    crouch: 6 * load + 12 * settle, u };
+  /* Ease pitch to level at both contacts. Cap rotation on short hops so
+     the lower axle never drops through the ground plane. */
+  const lift = air ? G.peak * 4 * u * (1-u) : 0;
+  const pitch = -Math.min(15, lift / (48*G.scale) * 180/Math.PI) * Math.sin(2*Math.PI*u) * Math.sin(Math.PI*u);
+  return { x: G.x(t), y: 190 - lift, pitch, crouch: 6 * load + (air ? 5 * Math.sin(Math.PI*u)**2 : 0) + 12 * settle, u };
 }
 function formJumpScene(F) {
   const J = F.jump, x = t => 28 + (t - F.S.w0) / F.dur * 308;
@@ -14032,13 +14042,11 @@ function formJumpScene(F) {
   const f = formJumpFacts(F.D, J);
   const name = f.dist == null ? loamT('Jump {n}', { n: f.n })
     : loamT(f.longest ? 'Longest · Jump {n} · {dist}' : 'Jump {n} · {dist}', { n: f.n, dist: U.small(f.dist) });
-  /* Ground marks span everything the camera can show; the hills scroll at a quarter speed. */
   const g0 = Math.floor((G.x(F.S.w0) - G.riderX - 40) / 36) * 36, g1 = G.x(F.S.w0 + F.dur) + 400;
   let marks = '';
-  for (let gx = g0; gx <= g1; gx += 36) marks += `M${gx} 193 h${gx % 72 ? 4 : 9}`;
-  let hills = 'M-1200 204 V173';
-  for (let hx = -1200, i = 0; hx < 1600; hx += 120, i++) hills += ` q60 ${i % 2 ? -9 : -19} 120 ${i % 3 ? 4 : -4}`;
-  hills += ' V204Z';
+  for (let gx = g0; gx <= g1; gx += 36) marks += `M${gx} 193h${gx % 72 ? 4 : 9}m9 4h13m-6 4h4`;
+  const pines = Array.from({length: 10}, (_,i) =>
+    `<use href="#frPine" transform="translate(${i*45} 184) scale(${.35+(i*19%7)*.095})"/>`).join('');
   /* In season: a night sky, a pumpkin moon under the clock and the jump's name, and a bat. In winter:
      a snowy night over snow-covered hills, flakes in the sky, a pale moon in the pumpkin's place. The
      scene is built once and cached, so its snow hangs still; the rider and the trail still move. */
@@ -14051,16 +14059,16 @@ function formJumpScene(F) {
     }
     snow = `<g fill="none" stroke="#eef4fa" stroke-width="2.4" stroke-linecap="round">${snow}</g>`;
   }
-  const skyTop = hw ? '#2a1838' : wt ? '#1c2c42' : '#1d2a2b', skyFoot = hw ? '#120b1a' : wt ? '#0f1a28' : '#101b1b';
   /* The scene's highlight: Loam's warm tan, or in winter the page's cobalt (owner, 2026-10-28: "Change
      the loam brown to winter blue"). Labels, the flight arc and trail, the takeoff and landing marks. */
   const hi = wt ? { label: '#a9c4f7', arc: '#8fb0f5', mark: '#6f8fc9' } : { label: '#ebbd7a', arc: '#e8b16c', mark: '#ba945f' };
-  return `<defs><linearGradient id="jumpSky" x2="0" y2="1"><stop stop-color="${skyTop}"/><stop offset="1" stop-color="${skyFoot}"/></linearGradient>${hw
-      ? '<radialGradient id="jumpMoon" cx="38%" cy="34%" r="70%"><stop offset="0%" stop-color="#ffd590"/><stop offset="60%" stop-color="#ff9a33"/><stop offset="100%" stop-color="#d0631a"/></radialGradient><radialGradient id="jumpMoonGlow"><stop offset="40%" stop-color="#ff962b" stop-opacity="0.22"/><stop offset="100%" stop-color="#ff962b" stop-opacity="0"/></radialGradient>' : ''}${wt
-      ? '<radialGradient id="jumpSnowGlow"><stop offset="45%" stop-color="#cfe0f0" stop-opacity="0.20"/><stop offset="100%" stop-color="#cfe0f0" stop-opacity="0"/></radialGradient>' + snowflakeDefs('jumpFlake') : ''}</defs>
-    <rect width="360" height="300" fill="${hw ? '#0f0a16' : wt ? '#0b1119' : '#101a1b'}"/>
-    <rect width="360" height="204" fill="url(#jumpSky)"/>${wt ? `
-    <circle cx="300" cy="96" r="38" fill="url(#jumpSnowGlow)"/><circle cx="300" cy="96" r="17" fill="#e8eff6" opacity="0.85"/>${snow}` : ''}${hw ? `
+  return `<defs>${hw
+      ? '<radialGradient id="jumpMoon"><stop stop-color="#ffd590"/><stop offset="1" stop-color="#ff9a33"/></radialGradient><radialGradient id="jumpMoonGlow"><stop stop-color="#ff962b" stop-opacity=".32"/><stop offset="1" stop-color="#ff962b" stop-opacity="0"/></radialGradient>' : ''}${wt ? snowflakeDefs('jumpFlake') : ''}</defs>
+    <rect width="360" height="300" fill="#0a1925"/>
+    ${formLandscape(wt, hw)}
+    <g data-jump-hills fill="${wt?'#21435e':'#102e33'}"><g id="frWoods">${pines}</g><use href="#frWoods" x="450"/></g>
+    <path d="M0 179H360V204H0Z" fill="${wt?'#344d67':'#1a3337'}"/>
+    ${snow}${hw ? `
     <circle cx="300" cy="96" r="40" fill="url(#jumpMoonGlow)"/><circle cx="300" cy="96" r="20" fill="url(#jumpMoon)" opacity="0.92"/>
     ${witchSVG('translate(275 84) scale(0.5)', '#160e1d')}
     <path d="${BAT}" transform="translate(236 118) scale(0.28) rotate(10 32 14)" fill="#4a3466"/>` : ''}
@@ -14068,16 +14076,17 @@ function formJumpScene(F) {
     <text data-jump-clock x="342" y="28" text-anchor="end" fill="${hi.label}" font-size="13" font-family="monospace"></text>
     <text x="18" y="47" fill="#a5b6b2" font-size="10">${txt('SIDE VIEW · SCHEMATIC FLIGHT')}</text>
     <text data-jump-name x="342" y="47" text-anchor="end" fill="${hi.label}" font-size="11">${escapeHtml(name)}</text>
-    <path data-jump-hills d="${hills}" fill="${hw ? '#2b1d3a' : wt ? '#9fb4c8' : '#243331'}" opacity="${wt ? '.32' : '.5'}"/>
-    <path d="M0 190 H360 V204 H0Z" fill="${hw ? '#2a2036' : wt ? '#5d7187' : '#35423b'}"/>
-    <path d="M0 190 H360" stroke="${hw ? '#6a5a80' : wt ? '#dfe9f2' : '#768577'}" stroke-width="${wt ? 2 : 1}"/>
+    <path d="M0 190H360V204H0Z" fill="${hw ? '#2a2036' : wt ? '#89aaca' : '#a1674b'}"/>
+    <path d="M0 190H360" stroke="${wt ? '#dfe9f2' : '#ffd796'}" stroke-width="2"/>
+    <rect y="193" width="360" height="12" fill="url(#frShade)"/>
     <g data-jump-world>
-      <path d="${marks}" stroke="#5d6c60" stroke-width="1.5"/>
-      <path d="M${G.takeoff.toFixed(1)} 190 Q${((G.takeoff+G.landing)/2).toFixed(1)} ${(190-2*G.peak).toFixed(1)} ${G.landing.toFixed(1)} 190" fill="none" stroke="${hi.arc}" stroke-width="1.5" opacity=".32"/>
+      <path d="${marks}" stroke="${hi.label}" opacity=".6" stroke-width="1.3"/>
+      <path d="M${G.takeoff.toFixed(1)} 190 Q${((G.takeoff+G.landing)/2).toFixed(1)} ${(190-2*G.peak).toFixed(1)} ${G.landing.toFixed(1)} 190" fill="none" stroke="${hi.arc}" stroke-dasharray="3 4" stroke-width="1.5" opacity=".75"/>
       <path data-jump-trail fill="none" stroke="${hi.arc}" stroke-width="2"/>
       <g fill="${hi.label}"><circle cx="${G.takeoff.toFixed(1)}" cy="190" r="3"/><circle cx="${G.landing.toFixed(1)}" cy="190" r="3"/></g>
       <ellipse data-jump-shadow cy="191" rx="47" ry="4" fill="#050b0d" opacity=".3"/>
     </g>
+    <path data-jump-dust fill="none" stroke="${hi.label}" stroke-linecap="round" stroke-width="2"/>
     <g data-jump-rider>${jumpBikeSVG(avatarPref() === 'classic', hw || (wt ? 'winter' : false))}</g>
     <path d="M0 204 H360" stroke="#3e514c"/>
     <text x="18" y="223" fill="#a5b6b2" font-size="11">${txt('Phone force')}</text>
@@ -14086,7 +14095,7 @@ function formJumpScene(F) {
     ${valid.length ? `<path d="M28 238 H336 M28 272 H336" stroke="#30433e"/>
       <text x="22" y="241" fill="#a5b6b2" font-size="9" text-anchor="end">${ceiling}g</text>
       <text x="22" y="275" fill="#a5b6b2" font-size="9" text-anchor="end">0</text>
-      <path data-jump-force-trace d="${trace}" fill="none" stroke="#95c5a8" stroke-width="1.6" stroke-linejoin="round"/>`
+      <path data-jump-force-trace d="${trace}" fill="none" stroke="#8fdfc2" stroke-width="1.6" stroke-linejoin="round"/>`
       : `<text x="180" y="259" fill="#a5b6b2" font-size="12" text-anchor="middle">${txt('No phone force recorded')}</text>`}
     <path d="M${takeoff} 234 V278 M${landing} 234 V278" stroke="${hi.mark}" stroke-width="1"/>
     <text x="${takeoff-5}" y="291" text-anchor="end" fill="#b9c8c1" font-size="10">${txt('Takeoff')}</text>
@@ -14105,15 +14114,26 @@ function formJumpFrame() {
   const node = name => svg.querySelector('[data-jump-' + name + ']');
   node('phase').textContent = loamT(LoamReplay.jumpPhase(J, t));
   node('clock').textContent = (t < J.tStart ? '−' : '+') + loamNum(Math.abs(t - J.tStart), 2) + ' s';
-  const cam = G.riderX - pose.x;
+  const cam = G.riderX - pose.x, reduced = formReducedMotion();
   node('world').setAttribute('transform', `translate(${cam} 0)`);
-  node('hills').setAttribute('transform', `translate(${cam / 4} 0)`);
+  node('hills').setAttribute('transform', `translate(${reduced ? 0 : (cam/4 % 450 + 450) % 450 - 450} 0)`);
+  svg.querySelector('[data-fr="ridge"]').setAttribute('transform', `translate(${reduced ? 0 : -22*pose.u} 0)`);
+  const impact = t-J.tEnd, dust = node('dust');
+  let particles = '';
+  if (!reduced && impact > 0 && impact < .45) {
+    for (let i=0; i<9; i++) {
+      const age = impact/(.24+.025*i);
+      if (age < 1) particles += `M${G.riderX-48*G.scale-(22+i*7)*age} ${190-(23+(i*31)%47)*age*(1-age)}h${3*(1-age)}`;
+    }
+  }
+  dust.setAttribute('d',particles);
+  dust.setAttribute('opacity',Math.max(0,1-Math.abs(impact)/.45));
   node('rider').setAttribute('transform', `translate(${G.riderX} ${pose.y}) rotate(${pose.pitch}) scale(${G.scale})`);
   const c = pose.crouch;
   node('body').setAttribute('transform', `translate(0 ${c})`);
-  node('leg').setAttribute('d', `M-16 ${-67+c} L${8+c/3} ${-47+c/2} L0 -27`);
+  node('leg').setAttribute('d', `M-16 ${-67+c} L${8+c*.85} ${-47+c/2} L0 -27`);
   node('far-leg').setAttribute('d', `M-20 ${-67+c} L${-2+c/3} ${-48+c/2} L-10 -25`);
-  node('arm').setAttribute('d', `M6 ${-89+c} L${20+c/3} ${-74+c/2} L32 -66`);
+  node('arm').setAttribute('d', `M6 ${-89+c} L${17-c*.6} ${-73+c/2} L32 -66`);
   for (const wheel of svg.querySelectorAll('[data-jump-wheel]')) {
     wheel.setAttribute('transform', `rotate(${pose.x/(G.scale*20)*180/Math.PI} ${wheel.dataset.jumpWheel} -20)`);
   }
@@ -16049,9 +16069,7 @@ function snowflakeUse(id, x, y, arm, deg, attrs) {
    measured is ever behind one. */
 function formSnowSky(W, ground, tau) {
   const t = Number.isFinite(tau) ? tau : 0;
-  let out = `<defs><radialGradient id="frSnowMoonGlow"><stop offset="45%" stop-color="#cfe0f0" stop-opacity="0.20"/><stop offset="100%" stop-color="#cfe0f0" stop-opacity="0"/></radialGradient>${snowflakeDefs('frFlake')}</defs>`
-    + `<circle cx="304" cy="112" r="44" fill="url(#frSnowMoonGlow)"/><circle cx="304" cy="112" r="19" fill="#e8eff6" opacity="0.85"/>`
-    + `<g fill="none" stroke="#eef4fa" stroke-width="2.4" stroke-linecap="round">`;
+  let out = `<defs>${snowflakeDefs('frFlake')}</defs><g fill="none" stroke="#eef4fa" stroke-width="2.4" stroke-linecap="round">`;
   for (let i = 0; i < 30; i++) {
     const speed = 9 + (i * 7) % 13;                       /* px per second, 9-21 */
     const y = (((i * 89) % ground + t * speed) % ground + ground) % ground;
@@ -16101,11 +16119,12 @@ function formSkierSvg(o) {
   const poles = hands.map(({ k, hx, hy }) => {
     const tx = cx + k * 40, ty = Math.max(hy + 24, Math.min(ground - 16, onSnow(k * 40, 4)));
     const bxk = hx + (tx - hx) * 0.84, byk = hy + (ty - hy) * 0.84;
-    return `<line data-pole="" x1="${g(hx)}" y1="${g(hy - 8)}" x2="${g(tx)}" y2="${g(ty)}" stroke="#aeb8c2" stroke-width="2.6" stroke-linecap="round"/>`
-      + `<ellipse cx="${g(bxk)}" cy="${g(byk)}" rx="5.5" ry="1.8" fill="none" stroke="#aeb8c2" stroke-width="1.6"/>`;
+    return `<line data-pole="" x1="${g(hx)}" y1="${g(hy - 8)}" x2="${g(tx)}" y2="${g(ty)}" stroke="#344960" stroke-width="2.6" stroke-linecap="round"/>`
+      + `<ellipse cx="${g(bxk)}" cy="${g(byk)}" rx="5.5" ry="1.8" fill="none" stroke="#344960" stroke-width="1.6"/>`;
   }).join('');
   const legSvg = legs.map(({ hx, kx, ky, bx, ankleY }) =>
-    `<polyline points="${hx},${hipY} ${g(kx)},${g(ky)} ${bx},${g(ankleY)}" fill="none" stroke="${pants}" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>`
+    `<polyline points="${hx},${hipY} ${g(kx)},${g(ky)} ${bx},${g(ankleY)}" fill="none" stroke="#15283b" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>`
+    + `<polyline points="${hx},${hipY} ${g(kx)},${g(ky)} ${bx},${g(ankleY)}" fill="none" stroke="${pants}" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>`
     /* The ski kit's neon-yellow lower legs, knee to boot. */
     + (AV.skiKit ? `<polyline data-kit-neon="" points="${g(kx)},${g(ky)} ${bx},${g(ankleY)}" fill="none" stroke="${AV.neon}" stroke-width="13" stroke-linecap="round"/>` : '')).join('');
   /* Boots, then each ski's tail coming toward the viewer from the heel, widening as it nears. */
@@ -16116,7 +16135,8 @@ function formSkierSvg(o) {
     + `<path data-ski="" d="M${bx-7},${g(footY-3)} L${bx+7},${g(footY-3)} L${bx+9.5},${g(footY+13)} Q${bx},${g(footY+9.5)} ${bx-9.5},${g(footY+13)} Z" fill="${skiCol}" stroke="#1a1f26" stroke-width="1.2" stroke-linejoin="round"/>`
     + `<line x1="${bx}" y1="${g(footY-1)}" x2="${bx}" y2="${g(footY+9)}" stroke="#f1f5f9" stroke-width="1.4" opacity="0.7"/>`).join('');
   const arms = hands.map(({ k, hx, hy, ex, ey }) =>
-    `<polyline points="${cx + k * (shHalf - 2)},${shY+2} ${ex},${ey} ${hx},${hy}" fill="none" stroke="${AV.arm}" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>`
+    `<polyline points="${cx + k * (shHalf - 2)},${shY+2} ${ex},${ey} ${hx},${hy}" fill="none" stroke="#15283b" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>`
+    + `<polyline points="${cx + k * (shHalf - 2)},${shY+2} ${ex},${ey} ${hx},${hy}" fill="none" stroke="${AV.arm}" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>`
     /* The ski kit's neon cuffs: the last third of the forearm. */
     + (AV.skiKit ? `<line data-kit-neon="" x1="${g(ex + (hx - ex) * 0.55)}" y1="${g(ey + (hy - ey) * 0.55)}" x2="${hx}" y2="${hy}" stroke="${AV.neon}" stroke-width="8" stroke-linecap="round"/>` : '')).join('');
   const grips = hands.map(({ hx, hy }) =>
@@ -16164,10 +16184,12 @@ function formSkierSvg(o) {
     /* the seat of the ski pants, low and back: what reads as a crouch from behind */
     + `<ellipse cx="${cx}" cy="${hipY-2}" rx="15" ry="8.5" fill="${pants}"/>`
     + feet
-    + `<path d="M${cx-shHalf},${shY} Q${cx},${shY-8} ${cx+shHalf},${shY} L${cx+hipHalf+5},${hipY-3} Q${cx},${hipY+4} ${cx-hipHalf-5},${hipY-3} Z" fill="${AV.torso}"/>`
+    + `<path d="M${cx-shHalf},${shY} Q${cx},${shY-8} ${cx+shHalf},${shY} L${cx+hipHalf+5},${hipY-3} Q${cx},${hipY+4} ${cx-hipHalf-5},${hipY-3} Z" fill="${AV.torso}" stroke="#15283b" stroke-width="1.5"/>`
     /* The ski kit's neon-yellow yoke across the shoulders. */
     + (AV.skiKit ? `<path data-kit-neon="" d="M${cx-shHalf},${shY} Q${cx},${shY-8} ${cx+shHalf},${shY} L${cx+shHalf-2.5},${shY+9} Q${cx},${shY+3} ${cx-shHalf+2.5},${shY+9} Z" fill="${AV.neon}"/>` : '')
     + (AV.seam ? `<path d="M${cx},${shY-4} L${cx},${hipY-1}" stroke="${AV.seam}" stroke-width="1.4" opacity="0.55"/>` : '')
+    + (AV.skiKit ? `<path d="M165 137L172 158H188L195 137L180 144Z" fill="#344051" opacity=".66"/>
+      <path d="M172 151L177 145 181 149 184 146 188 151" stroke="#f2fbad" fill="none" stroke-width="1.8"/>` : '')
     + bones
     + arms + armBones + grips
     + `<rect x="${cx-5}" y="${shY-12}" width="10" height="14" rx="4.5" fill="${AV.neck}"/>`
@@ -16176,252 +16198,137 @@ function formSkierSvg(o) {
         + `<line x1="${cx-8.4}" y1="${shY+14}" x2="${cx-2.6}" y2="${shY+15.2}" stroke="${AV.knit}" stroke-width="2" opacity="0.9"/>`
         + `<rect x="${cx-7.5}" y="${shY-8}" width="15" height="6.5" rx="3.2" fill="${AV.scarf}"/>`
       : '')
-    + `<line x1="${cx}" y1="${helmetCy}" x2="${g(nx)}" y2="${g(ny)}" stroke="${gazeCol}" stroke-width="4" stroke-linecap="round" filter="url(#frGlow)"/>`
+    + (gazeCol ? `<line x1="${cx}" y1="${helmetCy}" x2="${g(nx)}" y2="${g(ny)}" stroke="${gazeCol}" stroke-width="3" stroke-linecap="round"/>` : '')
     + `<circle cx="${cx}" cy="${helmetCy}" r="${helmetR}"${AV.skiKit ? ' data-helmet="ski"' : ''} fill="${AV.helmShell}" stroke="${AV.helmStroke}" stroke-width="2"/>`
     + (AV.crown ? `<path d="M${cx-helmetR+1},${helmetCy-2} A ${helmetR} ${helmetR} 0 0 1 ${cx+helmetR-1},${helmetCy-2} Z" fill="${AV.crown}"/>` : '')
     + lid + strap
     + `<rect x="${cx-helmetR-1}" y="${helmetCy+3}" width="3.4" height="8" rx="1.7" fill="#e9edf0" stroke="#9aa3ab" stroke-width="0.6"/>`
     + `<rect x="${cx+helmetR-2.4}" y="${helmetCy+3}" width="3.4" height="8" rx="1.7" fill="#e9edf0" stroke="#9aa3ab" stroke-width="0.6"/>`
-    + `<circle cx="${cx}" cy="${ground}" r="4" fill="#0e1310"/>`
     + `</g>`;
 }
 
-/* The turn scene at playhead `tau`: the rear-view SVG and what the metric strip reads at that
-   instant. It writes nothing, so the clip recorder (shareTurnReplay) can draw any instant of a
-   replay without moving the one on screen. */
-function formTurnScene(F, tau) {
-  const S = F.S;
-  const tNow = S.w0 + tau;
-  const k = Math.max(0, Math.min(S.n - 1, lowerBound(S.g, tNow)));
-  const lean = formSampleAt(S, S.lean, tNow) || 0;   /* deg, + = leaning right */
-  const headRel = formSampleAt(S, S.headRel, tNow);
-  const wristRoll = formSampleAt(S, S.wristRoll, tNow);
-  const seg = !!(S && S.segment);
-  /* In segment mode there is no single corner: phase comes from whether the bike is turning right now
-     (yaw rate past the entry threshold), and time is measured from the segment start. */
-  let tRel, phase, phaseCol;
-  if (seg) {
-    tRel = tNow - (F.run ? F.run.tStart : S.w0);
-    phase = Math.abs(S.yawRate[k] || 0) >= FORM_ENTRY_RATE ? 'cornering' : 'straight';
-    phaseCol = phase === 'cornering' ? '#7fb069' : '#8aa0b0';
-  } else {
-    tRel = tNow - F.turn.tStart;   /* seconds relative to turn entry: negative in the approach */
-    phase = tNow < F.turn.tStart ? 'approach' : (tNow > F.turn.tEnd ? 'exit' : 'cornering');
-    phaseCol = phase === 'cornering' ? '#7fb069' : (phase === 'exit' ? '#e0a458' : '#8aa0b0');
-  }
+/* The same skyline sits behind both cameras. The far ridges extend past the
+   viewport so a heading change can pan them without exposing an edge. */
+function formLandscape(snow, halloween) {
+  const sky = halloween ? ['#120c25','#42255c','#7d456b','#ffac5c'] : snow ? ['#101c39','#385787','#9bafcf','#ffe7c3'] : ['#0d1c2b','#324863','#d57e68','#ffd287'];
+  const sun = snow ? '#fffbe6' : '#ffedb2';
+  const ridge = snow ? '#607eac' : '#7c5660';
+  const faces = snow ? '#aac9e9' : '#bc7460';
+  const cap = snow ? '#f4faff' : '#ffca8e';
+  const pine = snow ? '#244568' : '#17393c';
+  const forest = Array.from({length: 72}, (_, i) => {
+    const x = i * 7 - 70, h = 8 + (i * 37 % 17) + 12 * Math.cos(x / 66);
+    return `M${x-6} 183l6 -${Math.round(h+10)} 6 ${Math.round(h+10)}`;
+  }).join('');
+  return `<defs>
+    <linearGradient id="frSky" x2="0" y2="1">${sky.map((c,i) => `<stop offset="${[0,.37,.7,1][i]}" stop-color="${c}"/>`).join('')}</linearGradient>
+    <radialGradient id="frSun"><stop stop-color="${sun}" stop-opacity=".75"/><stop offset="1" stop-color="${sun}" stop-opacity="0"/></radialGradient>
+    <path id="frPine" d="M-1 0v-11l-16 3 8-12-6 2 10-16-6 2 8-16-4 2 7-20 7 20-4-2 8 16-6-2 10 16-6-2 8 12-16-3V0Z"/>
+    <linearGradient id="frShade" x2="0" y2="1"><stop stop-color="#07141e" stop-opacity="0"/><stop offset="1" stop-color="#07141e"/></linearGradient>
+  </defs>
+  <rect width="360" height="185" fill="url(#frSky)"/>
+  <path d="M88 53h2m8 10h1m-29 13h1m53-25h1m105-8h1m35 25h2m48-4h1m-17 12h1M13 81h2" stroke="#fff" opacity=".5"/>
+  <g data-fr="ridge">
+    ${halloween ? '' : `<circle cx="248" cy="115" r="82" fill="url(#frSun)"/><circle cx="248" cy="115" r="22" fill="${sun}"/>`}
+    <path d="M200 122h115l-32-3h-42zm-221-27h118l-45-4-14 2zm272 7h100l-43-4z" fill="${sun}" opacity=".4"/>
+    <path fill="${ridge}" d="M-70 108L12 134 57 98 78 119 87 115 134 144 171 123 190 138 204 130 236 146 290 110 305 117 339 89 409 125V185H-70Z"/>
+    <path fill="${faces}" d="M57 98L51 121 67 118 64 128 112 153 151 155 87 115 78 119ZM339 89L305 117 290 110 236 146 319 132 315 120 326 123Z"/>
+    <path fill="${cap}" d="M20 128L57 98 78 119 87 115 112 131 85 121 77 126 56 106 54 114 46 111ZM339 89L305 117 290 110 261 130 289 118 302 125 321 110 319 118 339 100 357 111 350 103 382 111Z"/>
+    <path d="M-65 89L29 135 42 130 98 155 139 149 185 163 254 142 280 147 366 106 418 121V185H-65Z" fill="${snow ? '#47638c' : '#414358'}"/>
+    <path d="M-65 124L40 147 68 145 142 170 201 164 226 167 296 142 312 147 418 121V185H-65Z" fill="${snow ? '#345478' : '#285057'}"/>
+    <path d="${forest}" fill="${pine}"/>
+  </g>`;
+}
 
-  /* ---- Rear-view rider+bike on a dark scene; the whole machine pivots about the tyre contact patch
-     by the measured lean. A degree-ticked protractor, the current-lean needle, and a faint ghost
-     needle at the turn's peak lean make "how committed, right now" the hero. ---- */
-  const W = 360, H = 300, cx = 180, ground = 252;
-  /* Turn channels are corner-relative; the rear view needs right-positive angles.
-     Segment lean is already right-positive. Keep the metrics corner-relative. */
-  const visualSign = !seg && F.turn.direction === 'L' ? -1 : 1;
-  const lc = Math.max(-58, Math.min(58, lean * visualSign));
-  const pk = Math.max(0, Math.min(58, S.peakLean || 0)) * visualSign;
-  const g = (n) => Math.round(n * 100) / 100;
-  const rad = (d) => d * Math.PI / 180;
-  /* A ski day draws a skier (formSkierSvg) on the same pivot, lean and gaze; everything else in the
-     scene -- protractor, hero, strip, sky -- is the same picture. */
-  const ski = isSkiSport(F.D && F.D.sport);
+/* Rear view in the contact patch's frame. Mirror the limbs, but keep light
+   from the same side on the shell, jacket, pack and tyre. */
+function formFigure(AV) {
+  const kit = AV.kit;
+  const jacket = kit || AV.costume ? ['#597085','#203347','#101b2b'] : ['#ffbe64','#fa742b','#a5301e'];
+  const pants = kit ? '#3274b8' : '#374659';
+  const stroke = '#091727';
+  const both = draw => [-1,1].map(s => `<g transform="translate(180 0) scale(${s} 1)">${draw(s)}</g>`).join('');
+  const gear = `
+    <path d="M138 139L162 142H198L222 139" stroke="${stroke}" stroke-width="5" fill="none"/>
+    <path d="M167 160L179 204 192 160M180 207V157" fill="none" stroke="#ec6324" stroke-width="6"/>
+    <path d="M164 156Q180 152 196 156L190 163H170Z" fill="${stroke}"/>
+    <rect data-wheel="" x="172" y="165" width="16" height="87" rx="8" fill="${stroke}" stroke="#687882" stroke-width="1"/>
+    <rect x="175" y="166" width="10" height="85" rx="5" fill="#354657"/>
+    <path data-fr="tread" d="M178 171V247M182 173V249" stroke="#0b1922" stroke-width="3.6" stroke-dasharray="3 5"/>
+    ${both(() => `<path d="M7 172L12 184 9 207" fill="none" stroke="#ff8d38" stroke-width="3"/>
+      <path d="M7 207h6m-2 0 4 12h9" stroke="${stroke}" fill="none" stroke-width="4"/>`)}`;
+  const legs = both(() => `
+    <path d="M4 154L14 151 25 181Q25 188 19 204L18 216H9L11 199 14 185 3 170Z" fill="${stroke}"/>
+    <path d="M14 180L24 182 20 195 12 193Z" fill="#223245"/>
+    <path d="M12 198l8 2m-9 2 8 2m-8 2 8 2" stroke="#f5eee0" stroke-width="1.8"/>
+    <path d="M9 211L18 212 23 219 20 223H9Z" fill="#142538" stroke="${stroke}" stroke-width="2"/>
+    <path d="M9 221h13" stroke="#ffd098" stroke-width="2"/>
+    <path d="M2 154L14 150 26 179 11 185 3 170Z" fill="${pants}" stroke="${stroke}" stroke-width="1.4"/>
+    <path d="M15 158L23 177 19 178Z" fill="#91c5e4" opacity=".6"/>`);
+  return `<defs>
+    <linearGradient id="frJacket" x2=".9" y2=".4">${jacket.map((c,i)=>`<stop offset="${i/2}" stop-color="${c}"/>`).join('')}</linearGradient>
+    <clipPath id="frLid"><path d="M162 86Q162 69 180 69T198 86L195 96Q180 106 165 96Z"/></clipPath>
+  </defs>
+  <g stroke-linejoin="round">
+    ${gear}${legs}
+    <path d="M164 145H196L197 164Q180 170 163 164Z" fill="${pants}" stroke="${stroke}" stroke-width="2"/>
+    ${both(() => `<path d="M13 104Q21 102 26 110L41 124Q44 128 41 134L39 142 30 140 31 131 13 122Z" fill="url(#frJacket)" stroke="${stroke}" stroke-width="1.6"/>
+      <path d="M21 108L39 125 31 122" fill="#ffd8a2" opacity=".55"/>
+      <path d="M32 129l9-1" stroke="#ff8b43" stroke-width="3"/>
+      <g transform="translate(35 140)"><rect x="-6" y="-5" width="12" height="11" rx="4" fill="${stroke}"/><path d="M-4 -2h7" stroke="#617889" stroke-width="2"/></g>`)}
+    <path d="M158 111Q160 100 180 101T202 111L197 136 199 153Q180 158 161 153L163 136Z" fill="url(#frJacket)" stroke="${stroke}" stroke-width="1.6"/>
+    <path d="M161 113L165 108 174 147 164 143M199 114L195 108 186 147 196 143" fill="${stroke}" opacity=".4"/>
+    ${AV.costume ? `<path d="M180 110V148M169 121Q180 113 191 121M170 129Q180 121 190 129M171 137Q180 129 189 137M160 111L143 128 145 139M200 111L217 128 215 139M170 157L161 184 166 214M190 157L199 184 194 214" fill="none" stroke="${AV.bone}" stroke-width="3" stroke-linecap="round"/>`
+      : kit ? `<path d="M166 110Q180 104 194 110L192 140Q180 148 168 140Z" fill="#0f1c2e" stroke="#728899" stroke-width="1.2"/>
+      <path d="M169 113Q180 109 191 113L190 127 180 134 170 127Z" fill="#34465a"/>
+      <path d="M173 123L178 117 181 121 184 118 188 123" fill="none" stroke="#ffd590" stroke-width="1.8"/>
+      <path d="M176 137h8" stroke="#ff712b" stroke-width="3"/>` :
+      `<path d="M162 116L180 126 198 116M163 122L180 132 197 122" fill="none" stroke="#fff0c8" stroke-width="3"/>`}
+    <path d="M166 99Q180 93 194 99L192 105 180 111 168 105Z" fill="${stroke}"/>
+    ${AV.winter ? `<path d="M164 102Q180 110 196 102M174 106L164 129" fill="none" stroke="${AV.scarf}" stroke-width="6"/>
+       <circle cx="180" cy="70" r="6.5" fill="#d8434b" stroke="#782127"/>` : ''}
+    <g>
+      <path d="M162 86Q162 69 180 69T198 86L195 96Q180 106 165 96Z" fill="${AV.helmShell}" stroke="${stroke}" stroke-width="2"/>
+      <g clip-path="url(#frLid)">
+        <g data-fr="vents">
+          ${AV.costume ? `<path d="M175 70Q164 85 175 101 M185 70Q196 85 185 101" fill="none" stroke="#b4520c" stroke-width="2"/>` :
+            AV.winter ? `<path d="M151 86Q180 92 209 86" fill="none" stroke="${AV.knit}" stroke-width="4"/><path d="M169 94H191" stroke="#81292e" stroke-dasharray="1 3" stroke-width="5"/>` :
+            `<path d="M156 84L168 80 172 67H188L192 80 204 84 193 87H167Z" fill="#ff6929"/>
+          <path d="M174 75l-2 6m8-7v7m6-6 2 6" stroke="${stroke}" stroke-width="3" stroke-linecap="round"/>
+          <path d="M151 86Q180 96 209 86" stroke="${stroke}" fill="none" stroke-width="2.5"/>
+          <circle cx="180" cy="95" r="3.5" fill="${stroke}"/><circle cx="180" cy="95" r="1.4" fill="#ffb651"/>`}
+        </g>
+      </g>
+    </g>
+  </g>`;
+}
 
-  /* gaze cue (AirPods head look-ahead) */
-  const headOn = headRel != null;
-  const look = headOn ? Math.max(-72, Math.min(72, headRel * visualSign)) : 0;
-  /* "Trailing" only counts as a warning once the corner has begun; before turn-in it is the normal
-     state, and painting the resting/approach frame amber read as a problem where none exists. */
-  const gazeCol = headOn ? '#9fc0d8' : '#5b6b7a';
-  const helmetCy = 86, helmetR = 17;
-  const nA = rad(look - 90);
-  const nx = cx + Math.cos(nA) * (helmetR + 13), ny = helmetCy + Math.sin(nA) * (helmetR + 13);
-
-  /* Fixed schematic grips: wrist articulation does not measure handlebar angle. */
-  const wr = 0; // Wrist articulation does not measure handlebar angle.
-  const ha = rad(wr), handHalf = 31, handY = 145;
-  const gxL = cx - Math.cos(ha) * handHalf, gyL = handY - Math.sin(ha) * handHalf;
-  const gxR = cx + Math.cos(ha) * handHalf, gyR = handY + Math.sin(ha) * handHalf;
-  /* inner ends of the grips (where the hands wrap), short of the bar tips */
-  const gipL = handHalf - 9;
-  const gixL = cx - Math.cos(ha) * gipL, giyL = handY - Math.sin(ha) * gipL;
-  const gixR = cx + Math.cos(ha) * gipL, giyR = handY + Math.sin(ha) * gipL;
-  const barCol = '#566472';
-
-  /* Rear-view rider on an e-MTB, built from anatomy anchors so it still pivots about the contact
-     patch by the measured lean and the hands still follow the watch wrist roll. Drawn back-to-front:
-     wheel + frame, legs astride the saddle, jersey torso, bent arms to the grips, then neck + helmet. */
-  const shY = 110, shHalf = 16, shLx = cx - shHalf, shRx = cx + shHalf;
-  const hipY = 151, hipHalf = 9, hipLx = cx - hipHalf, hipRx = cx + hipHalf;
-  const kneeY = ground - 64, kneeOut = 19, pedalY = ground - 30, pedalOut = 11;
-  const elbowLx = (shLx + gxL) / 2 - 6, elbowLy = (shY + gyL) / 2 + 6;
-  const elbowRx = (shRx + gxR) / 2 + 6, elbowRy = (shY + gyR) / 2 + 6;
-  const wheelCy = ground - 46, wheelRy = 46;
-  const AV = ski ? avatarSkiPalette(avatarPalette()) : avatarPalette();
-  /* The scene's own colors, so the season can repaint the night without touching what the picture
-     measures. Year-round values are the literals this view always drew. */
-  const SC = AV.costume
-    ? { bg: ['#2a1838', '#170e22', '#0b0710'], ground: '#3a2b50', tick: '#6a5a80', lean: '#ff962b', ink: '#f4ebdd', clock: '#cdbfae', peak: '#918398' }
-    : AV.winter
-    /* A snowy night. The lean needle is the winter page's cobalt highlight (dark --amber), not brown. */
-    ? { bg: ['#1c2c42', '#111d2d', '#090f18'], ground: '#cfdce8', tick: '#4f6a85', lean: '#8fb0f5', ink: '#eef4fa', clock: '#adbecd', peak: '#7d8fa0' }
-    : { bg: ['#212a1b', '#141a10', '#0a0d07'], ground: '#2b3526', tick: '#46563f', lean: '#e0a458', ink: '#f1f5f9', clock: '#9fb094', peak: '#7c8b76' };
-  /* striped socks (kit): short white bands across the shin, perpendicular to the leg. */
-  const sockStripes = (kx, ky, px, py) => {
-    if (!AV.kit) return '';
-    const dx = px - kx, dy = py - ky, len = Math.hypot(dx, dy) || 1, nxp = -dy / len, nyp = dx / len, hw = 5.2;
-    let s = '';
-    for (let i = 1; i <= 4; i++) { const t = 0.12 + i * 0.17, mx = kx + dx * t, my = ky + dy * t;
-      s += `<line x1="${g(mx-nxp*hw)}" y1="${g(my-nyp*hw)}" x2="${g(mx+nxp*hw)}" y2="${g(my+nyp*hw)}" stroke="#e6e9ec" stroke-width="2.4" opacity="0.85" stroke-linecap="round"/>`; }
-    return s;
-  };
-  /* blue shorts + black hydration vest (kit only) */
-  const shorts = AV.kit
-    ? `<path d="M${cx-13},149 Q${cx},146 ${cx+13},149 L${cx+kneeOut-5},${kneeY-6} L${cx+3},${kneeY-2} L${cx-3},${kneeY-2} L${cx-kneeOut+5},${kneeY-6} Z" fill="url(#frShort)"/>`
-    : '';
-  const vest = AV.kit
-    ? `<rect x="${cx-13}" y="${shY-1}" width="26" height="41" rx="7" fill="#24272c" stroke="#3b404a" stroke-width="1.2"/>`
-      + `<line x1="${cx-11}" y1="${shY+14}" x2="${cx+11}" y2="${shY+14}" stroke="#171a1f" stroke-width="2"/>`
-      + `<line x1="${cx-11}" y1="${shY+25}" x2="${cx+11}" y2="${shY+25}" stroke="#171a1f" stroke-width="2"/>`
-      + `<line x1="${shLx+3}" y1="${shY+1}" x2="${cx-6}" y2="${hipY-6}" stroke="#2b2f36" stroke-width="4" stroke-linecap="round"/>`
-      + `<line x1="${shRx-3}" y1="${shY+1}" x2="${cx+6}" y2="${hipY-6}" stroke="#2b2f36" stroke-width="4" stroke-linecap="round"/>`
-    : '';
-  const crown = AV.crown
-    ? `<path d="M${cx-helmetR+1},${helmetCy-2} A ${helmetR} ${helmetR} 0 0 1 ${cx+helmetR-1},${helmetCy-2} Z" fill="${AV.crown}"/>`
-    : '';
-  /* Costume bones, seen from behind: spine, three pairs of ribs and a pelvis on the back, and a bone
-     down each limb with its joint. Drawn along the same anchors the body uses, so they lean with it. */
-  const B = AV.bone;
-  const bonePoly = (pts, w) => `<polyline points="${pts}" fill="none" stroke="${B}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" opacity="0.92"/>`;
-  const joint = (x, y, r) => `<circle cx="${g(x)}" cy="${g(y)}" r="${r}" fill="${B}"/>`;
-  let backBones = '', legBones = '', armBones = '';
-  if (AV.costume) {
-    for (let y = shY + 2; y <= hipY - 7; y += 6) backBones += `<rect x="${cx-2.2}" y="${y}" width="4.4" height="3.8" rx="1.6" fill="${B}"/>`;
-    for (let i = 0; i < 3; i++) {
-      const y0 = shY + 8 + i * 8, out = 13 - i;
-      backBones += `<path d="M${cx-3},${y0} Q${cx-out+2},${y0-1} ${cx-out},${y0+5} M${cx+3},${y0} Q${cx+out-2},${y0-1} ${cx+out},${y0+5}" fill="none" stroke="${B}" stroke-width="2.2" stroke-linecap="round"/>`;
+/* Scenery travels with the integral of the displayed GPS speed. Index it once
+   so a backward seek, slow motion and a dropped frame all land in the same place. */
+function formTravel(S, t) {
+  const times = S.spdT, speeds = S.spdV;
+  if (!times || times.length < 2 || t <= times[0]) return 0;
+  if (!S.travel) {
+    S.travel = [0];
+    for (let i = 1; i < times.length; i++) {
+      S.travel.push(S.travel[i-1] + (times[i]-times[i-1]) * (speeds[i-1]+speeds[i]) / 2);
     }
-    backBones += `<path d="M${cx-10},${hipY-4} Q${cx},${hipY+4} ${cx+10},${hipY-4}" fill="none" stroke="${B}" stroke-width="2.6" stroke-linecap="round"/>`;
-    legBones = bonePoly(`${hipLx},${hipY} ${cx-kneeOut},${kneeY} ${cx-pedalOut},${pedalY}`, 2.6)
-      + bonePoly(`${hipRx},${hipY} ${cx+kneeOut},${kneeY} ${cx+pedalOut},${pedalY}`, 2.6)
-      + joint(cx - kneeOut, kneeY, 3) + joint(cx + kneeOut, kneeY, 3);
-    armBones = bonePoly(`${g(shLx)},${shY+1} ${g(elbowLx)},${g(elbowLy)} ${g(gxL)},${g(gyL)}`, 2.2)
-      + bonePoly(`${g(shRx)},${shY+1} ${g(elbowRx)},${g(elbowRy)} ${g(gxR)},${g(gyR)}`, 2.2)
-      + joint(elbowLx, elbowLy, 2.4) + joint(elbowRx, elbowRy, 2.4);
   }
-  /* The back of the lid: vents, seam and retention dial on a helmet; ribs and a stem on a pumpkin; a
-     white band and a ribbed cuff on a bobble hat. */
-  const helmetBack = AV.costume
-    ? [-9, -3, 3, 9].map((dx) => `<path d="M${g(cx+dx*0.55)},${helmetCy-helmetR+2} Q${g(cx+dx*1.3)},${helmetCy} ${g(cx+dx*0.55)},${helmetCy+helmetR-2}" fill="none" stroke="#b4520c" stroke-width="1.5" opacity="0.75"/>`).join('')
-      + `<path d="M${cx-1},${helmetCy-helmetR+1} q0.5,-6 5,-8.5" fill="none" stroke="#4b6b2a" stroke-width="3.6" stroke-linecap="round"/>`
-    : AV.winter
-    ? `<path d="M${cx-helmetR+1.5},${helmetCy+2} Q${cx},${helmetCy+5.5} ${cx+helmetR-1.5},${helmetCy+2}" fill="none" stroke="${AV.knit}" stroke-width="3.4" opacity="0.92"/>`
-      + [-6, -2, 2, 6].map((dx) => `<circle cx="${cx+dx}" cy="${g(helmetCy-3.4)}" r="1.1" fill="${AV.knit}" opacity="0.8"/>`).join('')
-      + [-8, -4, 0, 4, 8].map((dx) => `<line x1="${cx+dx}" y1="${helmetCy+8}" x2="${cx+dx}" y2="${helmetCy+13}" stroke="#7d1d24" stroke-width="1.2" opacity="0.7"/>`).join('')
-    : `<rect x="${cx-8}" y="${helmetCy-12}" width="4" height="9" rx="2" fill="${AV.vent}" opacity="0.85"/>`
-      + `<rect x="${cx-2}" y="${helmetCy-13}" width="4" height="10" rx="2" fill="${AV.vent}" opacity="0.9"/>`
-      + `<rect x="${cx+4}" y="${helmetCy-12}" width="4" height="9" rx="2" fill="${AV.vent}" opacity="0.85"/>`
-      + `<path d="M${cx-helmetR+3},${helmetCy+1} Q${cx},${g(helmetCy+3)} ${cx+helmetR-3},${helmetCy+1}" fill="none" stroke="${AV.seamCol}" stroke-width="1.6" opacity="0.6"/>`
-      + `<circle cx="${cx}" cy="${helmetCy+helmetR-4}" r="3.4" fill="${AV.dial}" stroke="${AV.dialStroke}" stroke-width="1.2"/>`
-      + `<circle cx="${cx}" cy="${helmetCy+helmetR-4}" r="1.1" fill="${AV.dialHub}"/>`;
-  const rider = ski ? formSkierSvg({ cx, ground, lc, AV, gazeCol, look }) :
-    `<g transform="rotate(${g(lc)} ${cx} ${ground})">`
-    /* rear wheel: tyre, rim, hub, faint spokes */
-    + `<ellipse data-wheel="" cx="${cx}" cy="${wheelCy}" rx="11" ry="${wheelRy}" fill="none" stroke="#0d120b" stroke-width="9"/>`
-    + `<ellipse cx="${cx}" cy="${wheelCy}" rx="11" ry="${wheelRy}" fill="none" stroke="#3c4c35" stroke-width="2.2"/>`
-    + `<line x1="${cx}" y1="${g(wheelCy-wheelRy+3)}" x2="${cx}" y2="${g(wheelCy+wheelRy-3)}" stroke="#26321e" stroke-width="1.3" opacity="0.7"/>`
-    + `<line x1="${cx-7}" y1="${g(wheelCy-wheelRy+16)}" x2="${cx+7}" y2="${g(wheelCy+wheelRy-16)}" stroke="#26321e" stroke-width="1" opacity="0.5"/>`
-    + `<line x1="${cx+7}" y1="${g(wheelCy-wheelRy+16)}" x2="${cx-7}" y2="${g(wheelCy+wheelRy-16)}" stroke="#26321e" stroke-width="1" opacity="0.5"/>`
-    + `<circle cx="${cx}" cy="${g(wheelCy)}" r="4" fill="#1b2416" stroke="#3c4c35" stroke-width="1.2"/>`
-    /* frame: seat tube + rear stays + saddle */
-    + `<line x1="${cx-2.5}" y1="${g(wheelCy)}" x2="${cx-8}" y2="153" stroke="#2b3725" stroke-width="3"/>`
-    + `<line x1="${cx+2.5}" y1="${g(wheelCy)}" x2="${cx+8}" y2="153" stroke="#2b3725" stroke-width="3"/>`
-    + `<line x1="${cx}" y1="${g(wheelCy-6)}" x2="${cx}" y2="150" stroke="#37452f" stroke-width="6" stroke-linecap="round"/>`
-    + `<path d="M${cx-12},148 Q${cx},142 ${cx+12},148 L${cx+7},154 L${cx-7},154 Z" fill="#1e281a"/>`
-    /* handlebar shaft, drawn BEFORE the legs/torso so the body occludes its middle: from the rear you
-       see the bar disappear behind the rider, not a pole across the frame. Grips + hands go on top. */
-    + `<line x1="${g(gxL)}" y1="${g(gyL)}" x2="${g(gxR)}" y2="${g(gyR)}" stroke="${barCol}" stroke-width="6" stroke-linecap="round"/>`
-    /* legs: thighs splay to the knees, shins return to the pedals; sock stripes + shorts in kit mode */
-    + `<polyline points="${hipLx},${hipY} ${cx-kneeOut},${kneeY} ${cx-pedalOut},${pedalY}" fill="none" stroke="${AV.leg}" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>`
-    + `<polyline points="${hipRx},${hipY} ${cx+kneeOut},${kneeY} ${cx+pedalOut},${pedalY}" fill="none" stroke="${AV.leg}" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>`
-    + sockStripes(cx - kneeOut, kneeY, cx - pedalOut, pedalY) + sockStripes(cx + kneeOut, kneeY, cx + pedalOut, pedalY)
-    + legBones
-    + shorts
-    /* torso: jersey (classic) or jacket (kit) with a centre seam or a hydration vest on the back */
-    + `<path d="M${shLx},${shY} Q${cx},${shY-7} ${shRx},${shY} L${hipRx+1},${hipY} Q${cx},${hipY+6} ${hipLx-1},${hipY} Z" fill="${AV.torso}"/>`
-    + (AV.seam ? `<path d="M${cx},${shY-4} L${cx},${hipY+2}" stroke="${AV.seam}" stroke-width="1.4" opacity="0.55"/>` : '')
-    + vest
-    + backBones
-    /* arms: shoulder -> elbow -> grip, reaching forward to the grips */
-    + `<polyline points="${g(shLx)},${shY+1} ${g(elbowLx)},${g(elbowLy)} ${g(gxL)},${g(gyL)}" fill="none" stroke="${AV.arm}" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>`
-    + `<polyline points="${g(shRx)},${shY+1} ${g(elbowRx)},${g(elbowRy)} ${g(gxR)},${g(gyR)}" fill="none" stroke="${AV.arm}" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>`
-    + armBones
-    /* grips + hands on top: the dark grip ends and the (gloved) hands, the only part of the bar not hidden
-       by the torso, so it reads as the rider gripping bars that run behind the body. */
-    + `<line x1="${g(gixL)}" y1="${g(giyL)}" x2="${g(gxL)}" y2="${g(gyL)}" stroke="#1f262d" stroke-width="8" stroke-linecap="round"/>`
-    + `<line x1="${g(gixR)}" y1="${g(giyR)}" x2="${g(gxR)}" y2="${g(gyR)}" stroke="#1f262d" stroke-width="8" stroke-linecap="round"/>`
-    + `<circle cx="${g(gxL)}" cy="${g(gyL)}" r="5" fill="${AV.glove}"/><circle cx="${g(gxR)}" cy="${g(gyR)}" r="5" fill="${AV.glove}"/>`
-    /* neck + gaze + the BACK of the helmet (rear view): dark crown vents, a low centred retention dial, a
-       shell seam, AirPods stems at the ears, and an orange crown cap in kit mode. No face cues. */
-    + `<rect x="${cx-5}" y="${shY-13}" width="10" height="15" rx="4.5" fill="${AV.neck}"/>`
-    /* The scarf: a wrap at the neck and its tail down the back, and the hat's bobble. Both BEFORE the
-       gaze needle, so the needle is never under the costume: it is a measurement. */
-    + (AV.winter
-      ? `<path d="M${cx-3},${shY-4} L${cx-10},${shY+22} L${cx-3.5},${shY+23.5} L${cx+2},${shY-3} Z" fill="${AV.scarf}"/>`
-        + `<line x1="${cx-8.6}" y1="${shY+16}" x2="${cx-2.6}" y2="${shY+17.2}" stroke="${AV.knit}" stroke-width="2" opacity="0.9"/>`
-        + `<line x1="${cx-7.2}" y1="${shY+10}" x2="${cx-1.4}" y2="${shY+11.2}" stroke="${AV.knit}" stroke-width="2" opacity="0.9"/>`
-        + `<rect x="${cx-7.5}" y="${shY-8}" width="15" height="6.5" rx="3.2" fill="${AV.scarf}"/>`
-        + `<circle cx="${cx}" cy="${helmetCy-helmetR-3}" r="6.5" fill="#d8434b" stroke="#8e2129" stroke-width="1"/>`
-      : '')
-    + `<line x1="${cx}" y1="${helmetCy}" x2="${g(nx)}" y2="${g(ny)}" stroke="${gazeCol}" stroke-width="4" stroke-linecap="round" filter="url(#frGlow)"/>`
-    + `<circle cx="${cx}" cy="${helmetCy}" r="${helmetR}" fill="${AV.helmShell}" stroke="${AV.helmStroke}" stroke-width="2"/>`
-    + crown
-    + helmetBack
-    + `<rect x="${cx-helmetR-1}" y="${helmetCy+3}" width="3.4" height="8" rx="1.7" fill="#e9edf0" stroke="#9aa3ab" stroke-width="0.6"/>`
-    + `<rect x="${cx+helmetR-2.4}" y="${helmetCy+3}" width="3.4" height="8" rx="1.7" fill="#e9edf0" stroke="#9aa3ab" stroke-width="0.6"/>`
-    + `<circle cx="${cx}" cy="${ground}" r="4" fill="#0e1310"/>`
-    + `</g>`;
+  if (t >= times[times.length-1]) return S.travel[times.length-1];
+  const i = lowerBound(times, t) - 1;
+  return S.travel[i] + (t-times[i]) * (speeds[i]+formRecordedSpeed(S,t)) / 2;
+}
 
-  /* ground shadow widens + slides toward the lean */
-  const shW = 30 + Math.abs(lc) * 0.7, shX = cx + Math.sin(rad(lc)) * 24;
-  const shadow = `<ellipse cx="${g(shX)}" cy="${ground+5}" rx="${g(shW)}" ry="6" fill="#000000" opacity="0.28"/>`;
-
-  /* lean protractor at the contact patch: vertical reference, ticks every 15deg, an arc swept to the
-     current lean (phase-colored), the current-lean needle, and a faint ghost needle at peak lean. */
-  const pr = 74, vy = ground - pr;
-  const needle = (deg, len, col, w, op) => {
-    const a = rad(deg - 90), x = cx + Math.cos(a) * len, y = ground + Math.sin(a) * len;
-    return `<line x1="${cx}" y1="${ground}" x2="${g(x)}" y2="${g(y)}" stroke="${col}" stroke-width="${w}" stroke-linecap="round" opacity="${op}"/>`;
-  };
-  let ticks = `<line x1="${cx}" y1="${ground}" x2="${cx}" y2="${vy}" stroke="${SC.tick}" stroke-width="1.5" stroke-dasharray="3 4" opacity="0.5"/>`;
-  for (const d of [15, 30, 45, 60]) for (const s of [1, -1]) {
-    const a = rad(s * d - 90);
-    ticks += `<line x1="${g(cx + Math.cos(a)*(pr-6))}" y1="${g(ground + Math.sin(a)*(pr-6))}" x2="${g(cx + Math.cos(a)*pr)}" y2="${g(ground + Math.sin(a)*pr)}" stroke="${SC.tick}" stroke-width="1.5" opacity="0.45"/>`;
+function formStage(F, ski, AV, sign, scale, SC) {
+  const S = F.S;
+  const peak = S.segment ? S.lean[formPeakIdx(S)] : S.peakLean * sign;
+  const ticks = [];
+  for (let a = -60; a <= 60; a += 3) {
+    ticks.push(`<path transform="rotate(${a} 180 252)" d="M180 60v${a%15 ? -3 : -7}" stroke-width="${a%15 ? 1 : 2}"/>`);
   }
-  const la = rad(lc - 90), lx = cx + Math.cos(la) * pr, ly = ground + Math.sin(la) * pr;
-  const sweep = lc >= 0 ? 1 : 0;
-  const arc = Math.abs(lc) < 0.5 ? '' : `<path d="M ${cx} ${vy} A ${pr} ${pr} 0 0 ${sweep} ${g(lx)} ${g(ly)}" fill="none" stroke="${phaseCol}" stroke-width="2.5" opacity="0.85"/>`;
-  const ghost = Math.abs(pk) < 0.5 ? '' : needle(pk, pr + 3, '#6b7a86', 2, 0.55);
-  const comparisonLean = F.comparison && F.comparison.leanOK
-    ? formInterp(F.comparison.S.g, F.comparison.S.lean, formTimeAtPhase(F.comparison.ref, formPhaseAt(F.turn, tNow))) : null;
-  const referenceNeedle = comparisonLean == null ? '' : needle(Math.max(-58, Math.min(58, comparisonLean * visualSign)), pr + 14, '#9fc0d8', 2, 0.9).replace('<line ', '<line data-reference-needle="true" stroke-dasharray="4 3" ');
-  const protractor = ticks + ghost + arc + needle(lc, pr, SC.lean, 3, 0.9) + referenceNeedle;
-
-  /* Side letter: segment lean is signed right-positive, but turn lean is corner-ward positive, so
-     there the letter comes from the turn's direction (flipped when counter-leaning). The old
-     lean>=0 ? R : L labeled an into-the-turn lean on a LEFT turn as "R". */
-  const sideLetter = seg
-    ? (lean >= 0 ? 'R' : 'L')
-    : (lean >= 0 ? F.turn.direction : (F.turn.direction === 'L' ? 'R' : 'L'));
-  const hero =
-    `<text x="22" y="46" font-family="'Bricolage Grotesque','IBM Plex Sans',sans-serif" font-size="42" font-weight="800" fill="${SC.ink}">${Math.abs(lean).toFixed(0)}<tspan font-size="18" fill="${SC.lean}">°${sideLetter}</tspan></text>`
-    /* The phase is a WORD in the hero, not a class name: it is looked up on its own so a reader sees
-       "HELNING · I SVINGEN" rather than an English state on an otherwise translated panel. */
-    + `<text x="24" y="64" font-family="'JetBrains Mono',monospace" font-size="10" letter-spacing="1.5" fill="${phaseCol}">${escapeHtml(loamT('PHONE TILT') + ' · ' + loamT('phase:' + phase).replace(/^phase:/, '').toUpperCase())}</text>`
-    + `<text x="${W-18}" y="30" text-anchor="end" font-family="'JetBrains Mono',monospace" font-size="10" fill="${SC.clock}">${tRel >= 0 ? '+' : ''}${tRel.toFixed(1)}s</text>`
-    + `<text x="${W-18}" y="44" text-anchor="end" font-family="'JetBrains Mono',monospace" font-size="10" fill="${SC.peak}">${escapeHtml(loamT('peak {v}°', { v: Math.abs(S.peakLean).toFixed(0) }))}</text>`;
-
-  const defs = `<defs>`
-    + `<linearGradient id="frBg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${SC.bg[0]}"/><stop offset="58%" stop-color="${SC.bg[1]}"/><stop offset="100%" stop-color="${SC.bg[2]}"/></linearGradient>`
-    + `<radialGradient id="frHalo" cx="50%" cy="34%" r="64%"><stop offset="0%" stop-color="${phaseCol}" stop-opacity="0.15"/><stop offset="100%" stop-color="${phaseCol}" stop-opacity="0"/></radialGradient>`
+  const x = t => 16 + 328 * (t-S.w0)/S.dur;
+  const trace = S.g.map((t,i) => (i?'L':'M') + x(t).toFixed(2) + ' ' + (279-S.lean[i]*sign*scale).toFixed(2)).join('');
+  const defs = '<defs>'
     + `<linearGradient id="frTorso" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ef8540"/><stop offset="55%" stop-color="#d6691f"/><stop offset="100%" stop-color="#a8491790"/></linearGradient>`
     + `<linearGradient id="frLeg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#222d1c"/><stop offset="100%" stop-color="#141b10"/></linearGradient>`
     + `<radialGradient id="frHelm" cx="42%" cy="34%" r="70%"><stop offset="0%" stop-color="#f59a52"/><stop offset="60%" stop-color="#e0712b"/><stop offset="100%" stop-color="#b4521c"/></radialGradient>`
@@ -16429,8 +16336,6 @@ function formTurnScene(F, tau) {
     + `<linearGradient id="frJkt" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2c313a"/><stop offset="60%" stop-color="#1b1e24"/><stop offset="100%" stop-color="#111318"/></linearGradient>`
     + `<linearGradient id="frLegK" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#1a1c20"/><stop offset="100%" stop-color="#0e0f12"/></linearGradient>`
     + `<radialGradient id="frHelmK" cx="42%" cy="32%" r="72%"><stop offset="0%" stop-color="#f4f6f8"/><stop offset="62%" stop-color="#d3d8dd"/><stop offset="100%" stop-color="#a7adb5"/></radialGradient>`
-    + `<linearGradient id="frShort" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#33517a"/><stop offset="100%" stop-color="#213a5c"/></linearGradient>`
-    + `<filter id="frGlow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="2.4"/></filter>`
     + (AV.skiKit ? `<radialGradient id="frHelmSki" cx="40%" cy="30%" r="72%"><stop offset="0%" stop-color="#5b9bf0"/><stop offset="58%" stop-color="#2a66c8"/><stop offset="100%" stop-color="#173f88"/></radialGradient>`
       + `<linearGradient id="frJktSki" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#7b818a"/><stop offset="58%" stop-color="#5b6169"/><stop offset="100%" stop-color="#43484f"/></linearGradient>` : '')
     + (AV.winter ? `<radialGradient id="frHelmW" cx="40%" cy="30%" r="72%"><stop offset="0%" stop-color="#e65a62"/><stop offset="60%" stop-color="#c0323b"/><stop offset="100%" stop-color="#8e2129"/></radialGradient>` : '')
@@ -16445,63 +16350,208 @@ function formTurnScene(F, tau) {
     ? `<circle cx="304" cy="112" r="46" fill="url(#frMoonGlow)"/><circle cx="304" cy="112" r="24" fill="url(#frMoon)" opacity="0.92"/>`
       + witchSVG('translate(274 98) scale(0.6)', '#160e1d')
       + `<path d="${BAT}" transform="translate(248 140) scale(0.32) rotate(-12 32 14)" fill="#4a3466"/>`
-    : AV.winter ? formSnowSky(W, ground, tau) : '';
+    : '';
 
-  /* bottom time strip: approach (grey) to cornering (green) to exit (amber), with a playhead dot. */
-  const sx0 = 24, sx1 = W - 20, sw = sx1 - sx0, stripY = H - 8;
-  const fr = (t) => sx0 + Math.max(0, Math.min(1, (t - S.w0) / S.dur)) * sw;
-  const pFr = fr(tNow);
-  let strip;
-  if (seg) {
-    /* No approach/exit split for a whole segment: a single neutral progress bar with the playhead. */
-    strip = `<line x1="${sx0}" y1="${stripY}" x2="${sx1}" y2="${stripY}" stroke="#566472" stroke-width="3" stroke-linecap="round" opacity="0.5"/>`
-      + `<circle cx="${g(pFr)}" cy="${stripY}" r="3.5" fill="#f1f5f9" stroke="#0a0d07" stroke-width="1"/>`;
-  } else {
-    const eFr = fr(F.turn.tStart), xFr = fr(F.turn.tEnd);
-    strip =
-      `<line x1="${sx0}" y1="${stripY}" x2="${g(eFr)}" y2="${stripY}" stroke="#566472" stroke-width="3" stroke-linecap="round" opacity="0.55"/>`
-      + `<line x1="${g(eFr)}" y1="${stripY}" x2="${g(xFr)}" y2="${stripY}" stroke="#7fb069" stroke-width="3" stroke-linecap="round" opacity="0.8"/>`
-      + `<line x1="${g(xFr)}" y1="${stripY}" x2="${sx1}" y2="${stripY}" stroke="#e0a458" stroke-width="3" stroke-linecap="round" opacity="0.7"/>`
-      + `<circle cx="${g(pFr)}" cy="${stripY}" r="3.5" fill="#f1f5f9" stroke="#0a0d07" stroke-width="1"/>`;
-  }
-
-  const ghostLean = F.formGhost ? formSampleAt(S, F.formGhost.lean, tNow) : null;
-  const ghostOn = document.getElementById('formGhostToggle')?.checked && ghostLean != null;
-  const ghostAngle = ghostOn ? Math.max(-58, Math.min(58, ghostLean * visualSign)) : 0;
-  /* In season the faster lap is a sheet ghost: the same stick posture under a scalloped sheet, so its
-     lean still reads, and eye holes so it reads as a ghost at a glance. */
-  /* The stick posture under the ghost: legs to the pedals and hands on the bar, or a skier's crouch
-     with the hands low and wide. */
-  const ghostLimbs = ski
-    ? 'M180 168 L180 128 M180 168 L171 202 L167 232 M180 168 L189 202 L193 232 M180 128 L147 148 L144 160 M180 128 L213 148 L216 160 M158 251 H178 M182 251 H202'
-    : 'M180 248 L180 158 M180 157 L157 193 L171 222 M180 157 L203 193 L189 222 M180 112 L148 147 M180 112 L212 147';
-  const ghostHead = ski ? 'cx="180" cy="104" r="16"' : 'cx="180" cy="86" r="17"';
-  const ghostBody = !ghostOn ? '' : AV.costume
-    ? `<g id="formGhostBody" transform="rotate(${ghostAngle} 180 252)" opacity="0.5">`
-      + `<path d="${ghostLimbs}" fill="none" stroke="#e9e4f5" stroke-width="8" stroke-linecap="round"/>`
-      + (ski ? '<g transform="translate(0 18)">' : '')
-      + `<path d="M161 88 C161 63 199 63 199 88 L205 150 q-4.2 7 -8.33 0 q-4.2 7 -8.33 0 q-4.2 7 -8.33 0 q-4.2 7 -8.33 0 q-4.2 7 -8.33 0 q-4.2 7 -8.35 0 Z" fill="#e9e4f5" opacity="0.8"/>`
-      + `<ellipse cx="173" cy="86" rx="2.8" ry="3.8" fill="#0b0710"/><ellipse cx="187" cy="86" rx="2.8" ry="3.8" fill="#0b0710"/>`
-      + (ski ? '</g>' : '') + `</g>`
-    : `<g id="formGhostBody" transform="rotate(${ghostAngle} 180 252)" opacity="0.32" fill="none" stroke="#a8d5ef" stroke-width="9" stroke-linecap="round"><path d="${ski ? ghostLimbs : 'M180 248 L180 158 L180 111 M180 157 L157 193 L171 222 M180 157 L203 193 L189 222 M180 112 L148 147 M180 112 L212 147'}"/><circle ${ghostHead}/></g>`;
-  const svg = defs
-    + `<rect width="${W}" height="${H}" fill="url(#frBg)"/><rect width="${W}" height="${H}" fill="url(#frHalo)"/>`
-    + sky
-    + (AV.winter ? `<path d="M0 ${ground+1} C60 ${ground-6} 110 ${ground-4} 180 ${ground} S300 ${ground-6} ${W} ${ground+1} V${H} H0 Z" fill="#dfe9f2" opacity="0.10"/>` : '')
-    + `<line x1="24" y1="${ground}" x2="${W-24}" y2="${ground}" stroke="${SC.ground}" stroke-width="2"/>`
-    + shadow + protractor + ghostBody + rider + hero + strip
-    + (F.comparison && F.comparison.leanOK ? `<text x="340" y="77" text-anchor="end" fill="#9fc0d8" font-size="12">${escapeHtml(loamT('B · phone Δ {deg}°', { deg: formInterp(F.comparison.S.g, F.comparison.S.lean, formTimeAtPhase(F.comparison.ref, formPhaseAt(F.turn, tNow))).toFixed(0) }))}</text>` : '');
-  return { svg, tNow, lean, headRel, wristRoll, seg, phase, sideLetter, SC };
+  const snow = ski || AV.winter;
+  const forest = Array.from({length:12}, (_,i) =>
+    `<use href="#frPine" data-fr="pine${i}" fill="${snow ? '#183756' : '#0d292e'}"/>`).join('');
+  return `${defs}${formLandscape(snow, AV.costume)}${sky}
+    <rect y="178" width="360" height="122" fill="${snow?'#82a6cc':'#234145'}"/>
+    <path data-fr="bank" fill="${snow?'#bbd9ed':'#567062'}"/>
+    <path data-fr="track" fill="${snow?'#e1eef7':'#bc805f'}"/>
+    <path data-fr="line" fill="${snow?'#cde5f4':'#dba071'}"/>
+    <path data-fr="flecks" fill="none" stroke="${snow?'#fff':'#ffcd92'}" opacity=".7" stroke-width="1.6"/>
+    ${forest}<g data-fr="snow"></g>
+    <ellipse data-fr="shadow" cx="180" cy="252" rx="42" ry="6" fill="#08172a" opacity=".4"/>
+    <path d="M180 60V252" stroke="#fff" stroke-dasharray="3 4" stroke-opacity=".6"/>
+    <g stroke="#fff" opacity=".78">${ticks.join('')}</g>
+    <path d="M13.72 156A192 192 0 0 1 346.28 156" fill="none" stroke="#fff" stroke-opacity=".35"/>
+    <g stroke-linecap="round" fill="none">
+      <path data-fr="sweep" stroke="${SC.lean}" stroke-width="3"/>
+      ${peak ? `<path transform="rotate(${Math.max(-58,Math.min(58,peak))} 180 252)" d="M180 51V76" stroke="#edf6ff" stroke-width="2"/>` : ''}
+      <g data-fr="pin"><circle cx="180" cy="60" r="5" fill="${SC.lean}" stroke="#122333" stroke-width="2"/></g>
+      <path data-fr="reference" d="M180 64V252" stroke="#97efff" stroke-dasharray="5 4" stroke-width="2"/>
+    </g>
+    <g data-fr="ghost" opacity=".55" fill="#a8e2fc" stroke="#204061" stroke-width="1.5">
+      ${AV.costume ? `<path d="M161 88C161 62 199 62 199 88L204 157Q200 166 195 157T185 157T175 157T165 157T156 157Z" fill="#e9e4f5"/><path d="M172 84v6m16-6v6" stroke="#0b0710" stroke-width="5"/>` : `<circle cx="180" cy="86" r="17"/>`}
+      <path d="M158 112Q180 95 202 112L221 130 218 145 208 145 208 133 198 124 195 156 205 185 200 222H188L193 187 181 167 167 187 172 222H160L155 185 165 156 162 124 152 133 152 145 142 145 139 130Z"/>
+      <rect x="173" y="165" width="14" height="87" rx="7"/>
+    </g>
+    <path data-fr="spray" stroke="${snow ? '#fff' : '#ffe4b8'}" stroke-width="2.3" stroke-linecap="round" fill="none"/>
+    <g data-fr="pose">${ski ? '' : `${formFigure(AV)}
+      <g data-fr="head"><path d="M180 86V68m-5 6 5-6 5 6" fill="none" stroke-linejoin="round" stroke="#0c2838" stroke-width="5"/><path d="M180 86V68m-5 6 5-6 5 6" fill="none" stroke="#8fffe4" stroke-width="2.4"/></g>`}
+    </g>
+    <g font-family="'JetBrains Mono',monospace" fill="#f5f8ff">
+      <text x="15" y="17" font-size="9.5" letter-spacing="1.2">${escapeHtml(loamT('PHONE TILT'))}</text>
+      <text x="13" y="51" font-family="'Bricolage Grotesque',sans-serif" font-size="39" font-weight="800"><tspan data-fr="degrees"></tspan><tspan data-fr="side" font-size="21" fill="${SC.lean}"></tspan></text>
+      <rect x="126" y="13" width="108" height="22" rx="11" fill="#071621" fill-opacity=".72" stroke="#d8f6ff" stroke-opacity=".23"/>
+      <text data-fr="phase" x="180" y="28" font-weight="600" font-size="10.5" letter-spacing="1" text-anchor="middle"></text>
+      <g text-anchor="end">
+        <text data-fr="clock" x="345" y="21" font-size="14"></text>
+        <text x="345" y="37" font-size="11">${escapeHtml(loamT('peak {v}°', { v: Math.abs(S.peakLean).toFixed(0) }))}</text>
+        <text data-fr="comparison" x="345" y="52" fill="#97efff" font-size="10.5"></text>
+      </g>
+    </g>
+    <rect y="246" width="360" height="22" fill="url(#frShade)"/>
+    <rect y="268" width="360" height="32" fill="#07141e"/>
+    <path d="M16 279H344" stroke="#405766"/>
+    <path d="${trace}" fill="none" stroke="#8eb3c2" stroke-width="1.6"/>
+    <clipPath id="frPlayed"><rect data-fr="played" x="16" y="265" height="28"/></clipPath>
+    <path d="${trace}" fill="none" stroke="${SC.lean}" stroke-width="2" clip-path="url(#frPlayed)"/>
+    <path d="M16 293H344" stroke="#536b7e" stroke-width="2"/>
+    ${S.segment?'':`<path d="M${x(F.turn.tStart)} 293H${x(F.turn.tEnd)}" stroke="#82d7ae" stroke-width="2"/><path d="M${x(F.turn.tEnd)} 293H344" stroke="${SC.lean}" stroke-width="2"/>`}
+    <g data-fr="cursor"><path d="M0 267V295" stroke="#fff" stroke-width="1.5"/><circle data-fr="dot" r="3.5" fill="#fff" stroke="#152635"/></g>`;
 }
 
-/* Build the rear-view SVG + metric strip for the current tau. One innerHTML write per frame. */
+/* Project repeating rows through the bend. Perspective accelerates the near
+   trees and gravel past the camera while the far ridge barely moves. */
+function formTerrain(nodes, travel, bend, ski) {
+  const center = z => 180 + bend * Math.max(0,1-z*122/74)**2;
+  const ribbon = width => `M${center(0)} 178Q${180-width*.303} 215 ${180-width*.607} 252L${180-width} 300H${180+width}L${180+width*.607} 252Q${180+width*.303} 215 ${center(0)} 178Z`;
+  nodes.ridge.setAttribute('transform', `translate(${-bend*.32} 0)`);
+  nodes.bank.setAttribute('d', ribbon(ski ? 370 : 220));
+  nodes.track.setAttribute('d', ribbon(ski ? 290 : 169));
+  nodes.line.setAttribute('d', ribbon(ski ? 68 : 96));
+  let marks = '';
+  for (let i = 0; i < 48; i++) {
+    const u = (travel/20 + i/48) % 1;
+    const z = u/(4-3*u), w = ((i*37)%47 - 23) * 8;
+    marks += `M${center(z)+w*z} ${178+122*z}l${center(z*1.07)-center(z)+w*.07*z} ${8.54*z}`;
+  }
+  nodes.flecks.setAttribute('d', marks);
+  for (let i = 0; i < 12; i++) {
+    const u = (travel/30 + i/12) % 1;
+    const z = u/(4-3*u), side = i%2 ? -1 : 1;
+    const x = center(z) + side * (16 + (ski ? 420 : 296)*z);
+    const y = 178 + 122*z, size = (.26+3*z) * (1-i%3*.12);
+    const pine = nodes['pine'+i];
+    pine.setAttribute('transform', `translate(${x} ${y}) scale(${size})`);
+    pine.setAttribute('opacity', Math.min(1, u*5));
+  }
+}
+
+function formDrawTurn(F, svg, t, sign, lean, head, phase, clock, side, SC, AV, ski) {
+  const S = F.S, kit = AV.helmShell + ':' + AV.kit;
+  if (!F.scene || F.scene.root !== svg.firstElementChild || F.scene.kit !== kit || F.scene.ski !== ski || F.scene.winter !== AV.winter) {
+    const scale = 10 / Math.max(8, ...S.lean.map(Math.abs));
+    svg.innerHTML = formStage(F, ski, AV, sign, scale, SC);
+    const nodes = {};
+    for (const el of svg.querySelectorAll('[data-fr]')) nodes[el.getAttribute('data-fr')] = el;
+    F.scene = { root: svg.firstElementChild, nodes, kit, ski, winter: AV.winter, scale };
+  }
+  const n = F.scene.nodes;
+  const clamp = d => Math.round(Math.max(-58, Math.min(58, d*sign))*100)/100;
+  const rotate = d => `rotate(${d} 180 252)`;
+  const angle = clamp(lean), a = angle*Math.PI/180, sin = Math.sin(a), cos = Math.cos(a);
+  const reduced = formReducedMotion();
+  const travel = reduced ? 0 : formTravel(S, t);
+  const bend = reduced ? 0 : 94 * Math.tanh((formSampleAt(S, S.yawRate, t)||0)/65);
+  if (F.scene.travel !== travel || F.scene.bend !== bend) {
+    formTerrain(n, travel, bend, ski);
+    F.scene.travel = travel;
+    F.scene.bend = bend;
+  }
+  // A little snow or dust lifts off the outside edge. The playhead is
+  // the only clock, including for particles when scrubbing in reverse.
+  let spray = '';
+  if (!reduced && travel && Math.abs(bend) > 1) {
+    const side = -Math.sign(bend);
+    for (let i = 0; i < 15; i++) {
+      const age = (travel/4 + i/15) % 1;
+      const x = 180 + side*((ski ? 18 : 4) + age*(24+i*3));
+      const y = 249 + age*17 - (ski ? 110 : 62)*(1-i%4*.2)*age*(1-age);
+      spray += `M${x} ${y}l${side*(1-age)*4} 1`;
+    }
+  }
+  n.spray.setAttribute('d', spray);
+  n.spray.setAttribute('opacity', Math.abs(bend)/110);
+  if (AV.winter) n.snow.innerHTML = formSnowSky(360, 252, reduced ? 0 : F.tau);
+  n.pin.setAttribute('transform', rotate(angle));
+  n.sweep.setAttribute('d', `M180 60A192 192 0 0 ${angle>=0?1:0} ${180+192*sin} ${252-192*cos}`);
+  n.shadow.setAttribute('cx', 180 + 45*sin);
+  n.shadow.setAttribute('rx', 30 + Math.abs(sin)*47);
+  const look = Math.max(-72, Math.min(72, (head||0)*sign));
+  if (ski) {
+    n.pose.innerHTML = formSkierSvg({cx: 180, ground: 252, lc: angle, AV, gazeCol: head == null ? null : '#8fffe4', look});
+  } else {
+    n.pose.setAttribute('transform', rotate(angle));
+    n.tread.setAttribute('stroke-dashoffset', (travel*12)%8);
+    n.head.setAttribute('display', head == null ? 'none' : 'inline');
+    n.head.setAttribute('transform', `rotate(${look} 180 86)`);
+    n.vents.setAttribute('transform', `translate(${-11*Math.sin(look*Math.PI/180)} 0)`);
+  }
+  const ghost = F.formGhost && document.getElementById('formGhostToggle')?.checked ? formSampleAt(S,F.formGhost.lean,t) : null;
+  n.ghost.setAttribute('display', ghost == null ? 'none' : 'inline');
+  if (ghost == null) n.ghost.removeAttribute('id');
+  else {
+    n.ghost.setAttribute('id','formGhostBody');
+    n.ghost.setAttribute('transform', rotate(clamp(ghost)));
+  }
+  const C = F.comparison;
+  const ref = C && C.leanOK ? formInterp(C.S.g, C.S.lean, formTimeAtPhase(C.ref,formPhaseAt(F.turn,t))) : null;
+  n.reference.setAttribute('display', ref == null ? 'none' : 'inline');
+  if (ref == null) n.reference.removeAttribute('data-reference-needle');
+  else {
+    n.reference.setAttribute('data-reference-needle','true');
+    n.reference.setAttribute('transform',rotate(clamp(ref)));
+  }
+  const label = (el, text) => { if (el.textContent !== text) el.textContent = text; };
+  label(n.comparison, ref == null ? '' : loamT('B · phone Δ {deg}°', { deg: ref.toFixed(0) }));
+  label(n.degrees, Math.abs(lean).toFixed(0));
+  label(n.side, '°'+loamT(side));
+  label(n.phase, loamT('phase:'+phase).replace(/^phase:/, '').toUpperCase());
+  n.phase.setAttribute('fill', phase==='cornering' ? '#95efc6' : phase==='exit' ? SC.lean : '#c4ddf4');
+  label(n.clock, (clock>=0?'+':'') + clock.toFixed(1)+'s');
+  const dx = 328*F.tau/F.dur;
+  n.played.setAttribute('width', dx);
+  n.cursor.setAttribute('transform', `translate(${16+dx} 0)`);
+  n.dot.setAttribute('cy',279-lean*sign*F.scene.scale);
+}
+
+/* A shared clip has its own detached stage. Its clock never moves the live playhead. */
+function formTurnScene(F, tau, target) {
+  if (!target) F = { ...F, tau, scene: null };
+  const svg = target || document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const S = F.S;
+  const tNow = S.w0 + tau;
+  const k = Math.max(0, Math.min(S.n - 1, lowerBound(S.g, tNow)));
+  const lean = formSampleAt(S, S.lean, tNow) || 0;
+  const headRel = formSampleAt(S, S.headRel, tNow);
+  const wristRoll = formSampleAt(S, S.wristRoll, tNow);
+  const seg = !!(S && S.segment);
+  /* In segment mode there is no single corner: phase comes from whether the bike is turning right now
+     (yaw rate past the entry threshold), and time is measured from the segment start. */
+  let tRel, phase;
+  if (seg) {
+    tRel = tNow - (F.run ? F.run.tStart : S.w0);
+    phase = Math.abs(S.yawRate[k] || 0) >= FORM_ENTRY_RATE ? 'cornering' : 'straight';
+  } else {
+    tRel = tNow - F.turn.tStart;   /* seconds relative to turn entry: negative in the approach */
+    phase = tNow < F.turn.tStart ? 'approach' : (tNow > F.turn.tEnd ? 'exit' : 'cornering');
+  }
+
+  /* Turn channels are corner-relative. Segment roll is already right-positive. */
+  const visualSign = !seg && F.turn.direction === 'L' ? -1 : 1;
+  const sideLetter = seg ? (lean >= 0 ? 'R' : 'L')
+    : (lean >= 0 ? F.turn.direction : (F.turn.direction === 'L' ? 'R' : 'L'));
+  const ski = isSkiSport(F.D && F.D.sport);
+  const AV = ski ? avatarSkiPalette(avatarPalette()) : avatarPalette();
+  /* Clip footer and dial colors follow the active edition. */
+  const SC = AV.costume
+    ? { bg: ['#2a1838', '#170e22', '#0b0710'], ground: '#3a2b50', tick: '#6a5a80', lean: '#ff962b', ink: '#f4ebdd', clock: '#cdbfae', peak: '#918398' }
+    : AV.winter
+    /* A snowy night. The lean needle is the winter page's cobalt highlight (dark --amber), not brown. */
+    ? { bg: ['#1c2c42', '#111d2d', '#090f18'], ground: '#cfdce8', tick: '#4f6a85', lean: '#8fb0f5', ink: '#eef4fa', clock: '#adbecd', peak: '#7d8fa0' }
+    : { bg: ['#212a1b', '#141a10', '#0a0d07'], ground: '#2b3526', tick: '#46563f', lean: '#ffb853', ink: '#f1f5f9', clock: '#9fb094', peak: '#7c8b76' };
+  formDrawTurn(F, svg, tNow, visualSign, lean, headRel, phase, tRel, sideLetter, SC, AV, ski);
+  return { svg: target ? null : svg.innerHTML, tNow, lean, headRel, wristRoll, seg, phase, sideLetter, SC };
+}
+
 function formFrame() {
   const F = _form; if (!F) return;
   if (F.jump) { formJumpFrame(); return; }
   const S = F.S;
-  const { svg, tNow, lean, headRel, wristRoll, seg, phase, sideLetter } = formTurnScene(F, F.tau);
-  const svgEl = document.getElementById('formReplaySvg');
-  if (svgEl) svgEl.innerHTML = svg;
+  const { tNow, lean, headRel, wristRoll, seg, phase, sideLetter } = formTurnScene(F, F.tau, document.getElementById('formReplaySvg'));
 
   /* ---- Metric strip ---- */
   const speedNow = formRecordedSpeed(S, tNow);
@@ -16610,7 +16660,7 @@ function formFrame() {
   }
   cards += ghostCornerTile;
   const mEl = document.getElementById('formMetrics');
-  if (mEl) mEl.innerHTML = cards;
+  if (mEl && F.metricMarkup !== cards) { mEl.innerHTML = cards; F.metricMarkup = cards; }
 
   /* Advance the parallel map marker to this frame's GPS position. */
   formUpdateMap(S, tNow);
@@ -16716,12 +16766,15 @@ async function shareTurnReplay() {
     const canvas = document.createElement('canvas');
     canvas.width = FORM_CLIP_W; canvas.height = FORM_CLIP_H;
     const ctx = canvas.getContext('2d');
+    const clip = { ...F, scene: null };
+    const stage = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     const paintAt = async (tau) => {
-      const scene = formTurnScene(F, tau);
+      clip.tau = tau;
+      const scene = formTurnScene(clip, tau, stage);
       const ghost = !!(F.formGhost && document.getElementById('formGhostToggle')?.checked);
       /* The page's fonts do not reach an SVG drawn as an image, and a <text> with no family of its
          own (the comparison read-out) would fall back to a serif. */
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 300" width="${FORM_CLIP_W}" height="${FORM_CLIP_STAGE_H}" font-family="'IBM Plex Sans', -apple-system, 'Helvetica Neue', Arial, sans-serif">${scene.svg}</svg>`;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 300" width="${FORM_CLIP_W}" height="${FORM_CLIP_STAGE_H}" font-family="'IBM Plex Sans', -apple-system, 'Helvetica Neue', Arial, sans-serif">${stage.innerHTML}</svg>`;
       formClipPaint(ctx, await liftClipRaster(svg), F, scene, title, ghost ? notes.concat(loamT('Ghost form · faster lap')) : notes);
     };
     /* The poster, and the whole share where video is not available: the corner at its peak lean. */
@@ -17930,7 +17983,7 @@ function effortPRHeadline(read) {
 const DB_NAME = 'loam-library';
 const DB_VERSION = 6;  // v6: analysis byte sizes indexed so eviction never deserializes render payloads
 // v17: lossless Float64 storage; old pages must not treat packed buffers as sensor rows.
-const ANALYSIS_CACHE_VERSION = 50;  // v50: a Levo speed sample up to 3 s before takeoff (its measured poll cycle is 2.4-2.8 s) gives an estimated jump distance, so a ride cached under v49 would reopen with those jumps blank.  v49: estimated jump distances from recorded pre-takeoff bike speed; reanalyze older rides.  v48: per-set program loads and explicit cleared recorded loads. Bump to invalidate cached analyses when analyze() output or algorithms change (v2: GPS+IMU fused turn speed; v3: store R + wrist for Form Replay; v4: jumps dedup + summary, phone/watch airtime detection; v5: roll unwrap + lean plausibility gate; v6: D.sport on MTB render drives runs-table columns; v7: re-save descents with the segment approach lead-in so an existing segment's start can be dragged up-trail after a plain re-drop, no cache-busting needed; v8: strength rep counter drops the trailing re-rack + cadence-relative un-rack gate (curls 17->15), animated curl Spotter Cam pose, Dips/Other lift labels; v9: cache is keyed off the ride record's stored analysisKey, not the bare dedupKey, so calibrated/sported entries are actually re-openable again; oversized renders are skipped and the store is byte-bounded so a multi-hour ride can no longer blow the quota; v10: imuRateHz sample-rate guard carried on every render payload; v11: golf Good / Mishit taps attach in an asymmetric post-impact window assigned once per session, and the summary carries the good-vs-rest split, so an already-opened range session has to recompute rather than reopening a summary that predates the quality read; v12: phone freefall detection now runs on FIT rides too and attaches a measured landing g to each FIT jump, and the summary carries maxJumpDist / nBigJumps, so a cached ride re-opened from before this has jumps with no landing column and a hero card that cannot show a distance; v13: three analysis-time changes shipped without a bump -- ground-covered distance / driftDistance in computeRunSummary (#488), the crop and its stored context (#492: a cached ride never got the crop bar), and session-control marks kept out of descent labels (#483) -- plus the FIT chart's motor-power trace; v14: the cached copy is PROJECTED (cacheableRender) -- raw accel/gyro dropped and the wrist/AirPods rows cut to the two fields a render reads -- so a medium ride now fits under the entry cap instead of being recomputed on every open; and a golf entry stored before this has no sensors at all, so its truncation notice, its recording-quality panel and its pelvis card would go on answering from channels that are not there; v15: the indoor ski render carries the smoothed barometric `profile` its two charts are drawn from, so a ski session cached before this re-opens with no series to draw -- same shape as v12's jumps with no landing column; v16: the indoor ski render carries the per-leg edge changes, load, steps, activity and heart rate, the lap anatomy, and the `signals` its six further charts draw, so a session cached under v15 would reopen with every new surface blank; v18: a bike ride's render carries `pedalCad`, the AirPods pedaling cadence, which the projected cache cannot re-derive because it keeps only the AirPods' t and yaw; v19: a foot session's summary carries `sessionDistance` / `outsideDistance`, the whole-recording distance the Distance tile now leads with, so a run cached before this would reopen on the run-window figure that disagreed with the coach and Strava; v20: a run's oscillation is read from the AirPods when worn and from running windows only, and the summary carries `oscSource`, so a run cached before this would reopen on the phone's bounce under a head-bob caption; v21: compact jump-force and experimental wrist/torso replay signals (`replay`), which the projected cache cannot re-derive; v22: `calibWin.mountShift` names the instant by change-point rather than by largest angle, so a ride cached before this would reopen quoting the old, wrong time; v23: an MTB summary carries `outsideDistance`, the ground outside the ride window the Distance tile now names, so a ride cached before this would reopen without the line; v24: a set tapped Bench is counted under the bench rep profile and every wrist set carries pauseS / forearmDeg, so a lift session cached under v23 would reopen on the squat profile's count -- 7 / 3 / 2 / 2 against 16 / 8 / 5 / 10 on the session the profile was graded on -- with no Forearm column; the owner's own session was that cached entry; v25: a walk's render and library row carry `brisk`, its minutes at 100+ / 130+ spm, so a walk cached under v24 would reopen with no Brisk tile and stay out of the week's tally; v26: `calibWin.mountShift` is withheld when the pose comes back across the split (posture, not a move), so a strap-pocket ride cached before this would reopen with every turn's lean withheld and turn replay off; v27: the strength counters read the wrist's vertical axis the right way up (upAccelMps2) and every set carries `repThighDeg`, so a lift cached under v26 would reopen on the inverted count -- the walk-out counted as rep 1 on the 2026-10-25 ATG squat -- with the Spotter Cam drawing bar travel instead of the thigh; v28: a tapped squat set is counted under the hands-on-the-bar ceiling and the slow second pass (#1173), which shipped without a bump, so a lift session opened before the update would reopen on its v27 count -- on the owner's 2026-10-29 session, the walk back to the rack drawn as set 8's rep 2 in the Spotter Cam and the set's real first rep missing. analyzer/sports/strength/cache-version.test.js now fails when the saved-lift code changes without one; v29: completed-set rep corrections from watch annotations are authoritative manual counts in the saved analysis; v30: watch-authored set weights reach saved analysis, cards, volume and history; v31: "Clean and jerk" is a lift label; v32: a rowing session saved before the stroke replay carries no `stroke`, so it reopened with no animation, no stroke tiles and a coach given no stroke -- owner, 2026-11-10: "I don't see animation"; v33: a phone-cadence run's segment and climb cadence use the headline's gate (conf > 0.15 and moving) and its walked stretches are read in the walk band, so a run cached before this would reopen with noise windows in its climb cadence and the harmonic on its walk breaks; v35: a rowing session's stroke replay takes its catch from the machine's monitor when it was connected, and otherwise from where the hands linger read as the catch rather than the finish, so a session cached before this would reopen drawn back to front with its arm reads inverted -- 84% / 100% (arms early) against 0% / 8% (taught order) on the 2026-11-19 session; v36: a rowing session with the monitor carries each stroke's metres, rate and pace and the 500 m splits the piece chart and splits table draw from, so one cached before this would reopen without them; v37: a Miss tapped in the rest after End set is attached to the set that just ended rather than dropped, so a lift session cached before this would reopen with that set's miss missing; v38: a rowing session with the monitor carries the force ratio, the stroke-to-stroke work change and what the monitor was set to, so one cached before this would reopen without those tiles; v39: a tapped squat's slow second pass keeps a cycle only if its drive held (WRIST_SLOW_CONFIRM_S), so a lift session cached before this would reopen counting the walk back to the rack as a rep -- 4 against 3 on set 2 of the owner's 2026-11-23 session; v40: a phone ski day's runs and vertical come from skiGpsDay, so one cached before this would reopen on grade-segment descents split at every stop and the elevation range as its vertical -- 10 descents and 650 m against 5 runs and 2,615 m on the 2026-11-27 Flumserberg day; v41: a phone ski day carries `skiLinked`, its linked-turn read, which needs the gyroscope the projected cache drops, so a day cached before this would reopen without it; v42: that read carries the load through the linked turns (`load`), from the accelerometer the cache also drops; v43: and every sequence of the day with its turns (`sequences`), which the Form Replay plays, so a day cached under v42 would reopen with no sequence to replay; v44: it counts the linked turns by side (`leftTurns` / `rightTurns`), which the ski day's Linked turns tile and the runs table's L/R column print, so a day cached under v43 would reopen with no sides; v45: with a watch, a skating stride of a push-off is no longer a linked turn (108 against 101 on the owner's 2026-11-28 day) and the read carries each start and its gate splits (`starts`, `courses`), from the wrist rotation rate the cache drops, so a day cached under v44 would reopen counting the strides and with no starts; v46: a push-off broken by a glide gives one start of its run, not two compared with each other as a course; v47: a push-off broken by a glide is timed from its first push, so a day cached under v46 would reopen with that start timed from its second half and every comparison with it shifted)
+const ANALYSIS_CACHE_VERSION = 51;  // v51: recount slow bench descents and drop empty programmed bench restarts.  v50: a Levo speed sample up to 3 s before takeoff (its measured poll cycle is 2.4-2.8 s) gives an estimated jump distance, so a ride cached under v49 would reopen with those jumps blank.  v49: estimated jump distances from recorded pre-takeoff bike speed; reanalyze older rides.  v48: per-set program loads and explicit cleared recorded loads. Bump to invalidate cached analyses when analyze() output or algorithms change (v2: GPS+IMU fused turn speed; v3: store R + wrist for Form Replay; v4: jumps dedup + summary, phone/watch airtime detection; v5: roll unwrap + lean plausibility gate; v6: D.sport on MTB render drives runs-table columns; v7: re-save descents with the segment approach lead-in so an existing segment's start can be dragged up-trail after a plain re-drop, no cache-busting needed; v8: strength rep counter drops the trailing re-rack + cadence-relative un-rack gate (curls 17->15), animated curl Spotter Cam pose, Dips/Other lift labels; v9: cache is keyed off the ride record's stored analysisKey, not the bare dedupKey, so calibrated/sported entries are actually re-openable again; oversized renders are skipped and the store is byte-bounded so a multi-hour ride can no longer blow the quota; v10: imuRateHz sample-rate guard carried on every render payload; v11: golf Good / Mishit taps attach in an asymmetric post-impact window assigned once per session, and the summary carries the good-vs-rest split, so an already-opened range session has to recompute rather than reopening a summary that predates the quality read; v12: phone freefall detection now runs on FIT rides too and attaches a measured landing g to each FIT jump, and the summary carries maxJumpDist / nBigJumps, so a cached ride re-opened from before this has jumps with no landing column and a hero card that cannot show a distance; v13: three analysis-time changes shipped without a bump -- ground-covered distance / driftDistance in computeRunSummary (#488), the crop and its stored context (#492: a cached ride never got the crop bar), and session-control marks kept out of descent labels (#483) -- plus the FIT chart's motor-power trace; v14: the cached copy is PROJECTED (cacheableRender) -- raw accel/gyro dropped and the wrist/AirPods rows cut to the two fields a render reads -- so a medium ride now fits under the entry cap instead of being recomputed on every open; and a golf entry stored before this has no sensors at all, so its truncation notice, its recording-quality panel and its pelvis card would go on answering from channels that are not there; v15: the indoor ski render carries the smoothed barometric `profile` its two charts are drawn from, so a ski session cached before this re-opens with no series to draw -- same shape as v12's jumps with no landing column; v16: the indoor ski render carries the per-leg edge changes, load, steps, activity and heart rate, the lap anatomy, and the `signals` its six further charts draw, so a session cached under v15 would reopen with every new surface blank; v18: a bike ride's render carries `pedalCad`, the AirPods pedaling cadence, which the projected cache cannot re-derive because it keeps only the AirPods' t and yaw; v19: a foot session's summary carries `sessionDistance` / `outsideDistance`, the whole-recording distance the Distance tile now leads with, so a run cached before this would reopen on the run-window figure that disagreed with the coach and Strava; v20: a run's oscillation is read from the AirPods when worn and from running windows only, and the summary carries `oscSource`, so a run cached before this would reopen on the phone's bounce under a head-bob caption; v21: compact jump-force and experimental wrist/torso replay signals (`replay`), which the projected cache cannot re-derive; v22: `calibWin.mountShift` names the instant by change-point rather than by largest angle, so a ride cached before this would reopen quoting the old, wrong time; v23: an MTB summary carries `outsideDistance`, the ground outside the ride window the Distance tile now names, so a ride cached before this would reopen without the line; v24: a set tapped Bench is counted under the bench rep profile and every wrist set carries pauseS / forearmDeg, so a lift session cached under v23 would reopen on the squat profile's count -- 7 / 3 / 2 / 2 against 16 / 8 / 5 / 10 on the session the profile was graded on -- with no Forearm column; the owner's own session was that cached entry; v25: a walk's render and library row carry `brisk`, its minutes at 100+ / 130+ spm, so a walk cached under v24 would reopen with no Brisk tile and stay out of the week's tally; v26: `calibWin.mountShift` is withheld when the pose comes back across the split (posture, not a move), so a strap-pocket ride cached before this would reopen with every turn's lean withheld and turn replay off; v27: the strength counters read the wrist's vertical axis the right way up (upAccelMps2) and every set carries `repThighDeg`, so a lift cached under v26 would reopen on the inverted count -- the walk-out counted as rep 1 on the 2026-10-25 ATG squat -- with the Spotter Cam drawing bar travel instead of the thigh; v28: a tapped squat set is counted under the hands-on-the-bar ceiling and the slow second pass (#1173), which shipped without a bump, so a lift session opened before the update would reopen on its v27 count -- on the owner's 2026-10-29 session, the walk back to the rack drawn as set 8's rep 2 in the Spotter Cam and the set's real first rep missing. analyzer/sports/strength/cache-version.test.js now fails when the saved-lift code changes without one; v29: completed-set rep corrections from watch annotations are authoritative manual counts in the saved analysis; v30: watch-authored set weights reach saved analysis, cards, volume and history; v31: "Clean and jerk" is a lift label; v32: a rowing session saved before the stroke replay carries no `stroke`, so it reopened with no animation, no stroke tiles and a coach given no stroke -- owner, 2026-11-10: "I don't see animation"; v33: a phone-cadence run's segment and climb cadence use the headline's gate (conf > 0.15 and moving) and its walked stretches are read in the walk band, so a run cached before this would reopen with noise windows in its climb cadence and the harmonic on its walk breaks; v35: a rowing session's stroke replay takes its catch from the machine's monitor when it was connected, and otherwise from where the hands linger read as the catch rather than the finish, so a session cached before this would reopen drawn back to front with its arm reads inverted -- 84% / 100% (arms early) against 0% / 8% (taught order) on the 2026-11-19 session; v36: a rowing session with the monitor carries each stroke's metres, rate and pace and the 500 m splits the piece chart and splits table draw from, so one cached before this would reopen without them; v37: a Miss tapped in the rest after End set is attached to the set that just ended rather than dropped, so a lift session cached before this would reopen with that set's miss missing; v38: a rowing session with the monitor carries the force ratio, the stroke-to-stroke work change and what the monitor was set to, so one cached before this would reopen without those tiles; v39: a tapped squat's slow second pass keeps a cycle only if its drive held (WRIST_SLOW_CONFIRM_S), so a lift session cached before this would reopen counting the walk back to the rack as a rep -- 4 against 3 on set 2 of the owner's 2026-11-23 session; v40: a phone ski day's runs and vertical come from skiGpsDay, so one cached before this would reopen on grade-segment descents split at every stop and the elevation range as its vertical -- 10 descents and 650 m against 5 runs and 2,615 m on the 2026-11-27 Flumserberg day; v41: a phone ski day carries `skiLinked`, its linked-turn read, which needs the gyroscope the projected cache drops, so a day cached before this would reopen without it; v42: that read carries the load through the linked turns (`load`), from the accelerometer the cache also drops; v43: and every sequence of the day with its turns (`sequences`), which the Form Replay plays, so a day cached under v42 would reopen with no sequence to replay; v44: it counts the linked turns by side (`leftTurns` / `rightTurns`), which the ski day's Linked turns tile and the runs table's L/R column print, so a day cached under v43 would reopen with no sides; v45: with a watch, a skating stride of a push-off is no longer a linked turn (108 against 101 on the owner's 2026-11-28 day) and the read carries each start and its gate splits (`starts`, `courses`), from the wrist rotation rate the cache drops, so a day cached under v44 would reopen counting the strides and with no starts; v46: a push-off broken by a glide gives one start of its run, not two compared with each other as a course; v47: a push-off broken by a glide is timed from its first push, so a day cached under v46 would reopen with that start timed from its second half and every comparison with it shifted)
 // v34: reanalyze stored rides for live Levo telemetry and GX shift events.
 const ANALYSIS_CACHE_MAX = 25;     // keep the N most recently analyzed recordings; evict oldest (so the Library/switcher can re-open more rides without re-dropping the file)
 /* The analyses store holds the fully decoded render (sensors + derived series), which for a multi-hour
@@ -20869,7 +20922,9 @@ const WRIST_MIN_REP_SEP_BENCH_S = 0.8;
    PRESS speeds and its "press" speeds are lowerings. The two values swapped places when the sign was
    fixed (2026-10-25), so each physical phase is held to the threshold it was graded at: the press,
    which ran 0.15-0.30 m/s on the heavy sets, against 0.15, and the lowering against 0.25. */
-const WRIST_DOWN_THR_BENCH = 0.25;        // m/s: the lowering
+/* Slow bench doubles (2026-12-16) reached just 0.12 m/s down. Keep the travel and
+   press requirements and screen out the wrist turn as the lifter releases the bar. */
+const WRIST_DOWN_THR_BENCH = 0.10;        // m/s: the lowering
 const WRIST_UP_THR_BENCH = 0.15;          // m/s: the press; 0.15-0.30 on the reference session's heavy sets
 const WRIST_BENCH_FOREARM_MAX_DEG = 60;   // a cycle pressed with the forearm this far off the set's line is not a rep
 /* How still the bar must be (band-passed vertical velocity, m/s) to be dwelling at the bottom: the pause
@@ -21092,10 +21147,13 @@ function countRepsWrist(wrist, tStart, tEnd, opts = {}) {
       .filter(r => held(r) && reps.every(q => Math.abs(q.t - r.t) >= minRepSepS));
     reps = reps.concat(slow).sort((p, q) => p.t - q.t);
   }
-  /* Bench only: a cycle pressed with the forearm pointing somewhere other than the set's pressing
-     line is not a rep. The reference is the set's own median, so the watch's crown orientation and
-     which wrist it is on cancel out; the only phantoms on the reference session were two cycles made
-     after racking, with the forearm horizontal and then hanging (0 and -0.86 against reps at -1.0). */
+  // Re-racking can mimic a slow lowering until the wrist turns during the rise.
+  // Remove those cycles before taking the median pressing direction.
+  if (bench) {
+    const still = reps.filter(r => r.turnDrive <= WRIST_HANDS_ON_BAR_MAX_TURN_RAD_S);
+    handsOnBar = reps.length - still.length;
+    reps = still;
+  }
   let cycles = reps;
   if (bench && reps.length) {
     const ref = Math.sign(median(reps.map(r => r.fore))) || 1;
@@ -21229,7 +21287,22 @@ function analyzeStrength(sensors, ride, opts = {}) {
      the whole set (the block-level mean is the robust high/low-bar signal, less
      fragile than sampling at one instant). */
   const sets = [];
-  for (const { a, b, win } of segments) {
+  for (const [index, { a, b, win }] of segments.entries()) {
+    const editIndex = win ? index : sets.length;
+    // A second Start can restart the same programmed bench set. Require uninterrupted
+    // wrist evidence that the forearm never reached a pressing position. A missed End
+    // on a real set, a missed rep, or a watch outage must not erase that set.
+    const next = segments[index + 1]?.win;
+    if (win?.lift === 'bench' && next?.lift === 'bench' && win.tEnd === next.tStart
+        && win.plannedWeightKg != null && win.plannedWeightKg === next.plannedWeightKg
+        && win.manualReps == null && !Object.hasOwn(win, 'weightKg') && !win.misses?.length) {
+      const rows = wrist.filter(r => r.t >= win.tStart && r.t < win.tEnd);
+      const cosMax = Math.cos(WRIST_BENCH_FOREARM_MAX_DEG / RAD2DEG);
+      const gapS = 0.5; // LiveRepDetector.maxGapS
+      if (rows.length && win.tEnd - rows.at(-1).t < gapS && rows.every((r, i) =>
+        r.t - (i ? rows[i - 1].t : win.tStart) < gapS &&
+        Math.abs(r.gx) < cosMax * Math.hypot(r.gx, r.gy, r.gz))) continue;
+    }
     const segT = t.slice(a, b + 1);
     const sliceX = aX.slice(a, b + 1), sliceY = aY.slice(a, b + 1);
     const [xMin, xMax] = extent(sliceX), [yMin, yMax] = extent(sliceY);
@@ -21243,10 +21316,10 @@ function analyzeStrength(sensors, ride, opts = {}) {
        reps is a property of the lift (see WRIST_MIN_REP_SEP_BENCH_S): the tapped
        label, or a relabel made after the fact (`opts.liftOverrides`, by set
        index), which stands in for the tap everywhere the tap is read below. */
-    const lift = (opts.liftOverrides && opts.liftOverrides[sets.length]) || (win ? (win.lift || null) : null);
+    const lift = (opts.liftOverrides && opts.liftOverrides[editIndex]) || (win ? (win.lift || null) : null);
     const squatLift = !lift || lift === 'squat';
     const wristRes = countRepsWrist(wrist, segT[0], segT[segT.length - 1], { lift });
-    /* A tapped squat whose wrist saw only the hands moving on the bar has its answer: no rep. The
+    /* A squat or bench set whose wrist saw only the hands moving on the bar has its answer: no rep. The
        phone, which comes out of the pocket to tap Start and End, would count that instead: on the
        2026-10-25 session's empty first set it counted the Squat tap itself as two reps. */
     const useWrist = !!(wristRes && (wristRes.reps >= 1 || wristRes.handsOnBar > 0));
@@ -21275,6 +21348,8 @@ function analyzeStrength(sensors, ride, opts = {}) {
     }
 
     sets.push({
+      // Local edits are keyed by the original set order, including any skipped restart.
+      ...(editIndex !== sets.length ? { editIndex } : {}),
       tStart: +segT[0].toFixed(2),
       tEnd: +segT[segT.length - 1].toFixed(2),
       tutS: +(segT[segT.length - 1] - segT[0]).toFixed(1),   // time under tension (set span), seconds
@@ -34607,18 +34682,15 @@ function hideAllSections() {
   clearSectionLayout();
 }
 
-/* ---- Lift Signature: the shareable "loam card" for a lift. No map, so the visual is the Spotter Cam
-   avatar (a character squatting at depth), drawn as SVG so it rasterizes to a PNG for Strava exactly
-   like the ride signature. Character switcher + Save mirror the ride card. ---- */
+/* Spotter Cam uses the same wardrobe for the profile, orbit camera and exported clip.
+   Widths are model units, so switching a character never moves a joint or the bar. */
 const LIFT_CHARS = [
-  { key: 'cleaner', name: 'The Cleaner', skin: '#d9b48c', short: '#3a3f2e', limb: 15, hipW: 15, shoW: 21, beanie: '#6c7a3a', mustache: true, shaded: true },
-  { key: 'smash',   name: 'Smash',       skin: '#5fae4a', short: '#6a4aa0', limb: 30, hipW: 26, shoW: 40, brow: true, glow: true },
-  { key: 'golden',  name: 'Golden Era',  skin: '#c98a52', short: '#2a2d36', limb: 22, hipW: 15, shoW: 40, headband: '#d0483a', smile: true },
-  { key: 'stick',   name: 'Stick',       skin: '#a8d08a', short: null,      limb: 8,  hipW: 6,  shoW: 10, line: true, glow: true, neon: '#b6f36a' },
+  { key: 'cleaner', name: 'The Cleaner', skin: '#f4bb82', kit: '#36868a', shorts: '#255164', trim: '#ffbb55', hair: '#502d23', limb: 21, waist: 32, chest: 44 },
+  { key: 'smash', name: 'Smash', skin: '#79dc81', kit: '#56b96e', shorts: '#403575', trim: '#ffcb58', hair: '#083f42', limb: 40, waist: 48, chest: 82 },
+  { key: 'golden', name: 'Golden Era', skin: '#dc9054', kit: '#ffce57', shorts: '#ae3542', trim: '#fff0bc', hair: '#632d22', limb: 26, waist: 34, chest: 51 },
+  { key: 'stick', name: 'Stick', skin: '#b6f36a', trim: '#edffcb', limb: 8, line: true },
 ];
 
-/* Shade a #rrggbb color: f>0 darkens toward black, f<0 lightens toward white. Used for the mannequin's
-   cylinder highlight/shadow sides and its ball-joint radial gradients. */
 function shade(col, f) {
   const n = parseInt(col.slice(1), 16); let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
   const cl = v => Math.max(0, Math.min(255, Math.round(v)));
@@ -34629,33 +34701,19 @@ function shade(col, f) {
 
 /* Fixed transform for a whole rep so the figure keeps one scale/position (no per-frame rescale jitter,
    and a stable frame for the bar-path trail + motion ghosts). Union bbox over the rep extremes. */
-function liftFitTransform(c, dmax, ln, barPos, lift, bx, by, bw, bh) {
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+function liftFitTransform(dmax, ln, barPos, lift, bx, by, bw, bh) {
+  let minX = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const th of [0, dmax * 0.5, dmax]) {
     const s = liftSkeleton(th, ln, barPos, lift);
     const heel = { x: s.ankle.x - 20, y: 0 }, toe = { x: s.ankle.x + s.foot, y: 0 };
     for (const p of [s.ankle, s.knee, s.hip, s.shoulder, s.head, s.bar, heel, toe, ...(s.extents || [])]) {
-      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y);
     }
   }
-  const pad = 48 + c.limb;
-  const sc = Math.min((bw - pad) / (maxX - minX || 1), (bh - pad) / (maxY - minY || 1));
+  const sc = Math.min((bw - 48) / (maxX - minX || 1), (bh - 48) / (maxY || 1));
   const cx = (minX + maxX) / 2;
-  /* Anchored to the floor, not centred: a standing pose fills the box's height and the two are the
-     same thing, but a lying pose (the bench) is limited by its WIDTH, and centring it vertically left
-     the figure and its bench floating above the stage's floor line. */
-  const T = p => ({ x: bx + bw / 2 + (p.x - cx) * sc, y: by + bh - pad / 2 - (p.y - minY) * sc });
+  const T = p => ({ x: bx + bw / 2 + (p.x - cx) * sc, y: by + bh - p.y * sc });
   return { T, sc };
-}
-
-/* Per-character SVG defs. The shaded mannequin gets a radial gradient reused on every ball joint so
-   each reads as a lit sphere; colors track the character's skin. */
-function liftCharDefs(c) {
-  if (!c.shaded) return '';
-  return `<radialGradient id="ball_${c.key}" cx="38%" cy="32%" r="72%">`
-    + `<stop offset="0%" stop-color="${shade(c.skin, -0.34)}"/>`
-    + `<stop offset="55%" stop-color="${c.skin}"/>`
-    + `<stop offset="100%" stop-color="${shade(c.skin, 0.34)}"/></radialGradient>`;
 }
 
 /* Neon bar-path trail: the recent history of the bar point, fading toward the tail, wrapped in the
@@ -34690,8 +34748,7 @@ function liftSkeleton3D(s, lift) {
   const BAR = 62, PLATE = s.plateR || 14;
   const P = (p, z) => ({ x: p.x, y: p.y, z });
   const heel = { x: s.ankle.x - 20, y: 0 }, toe = { x: s.ankle.x + s.foot, y: 0 };
-  /* Elbow: the 2D rule, in model units (y up). liftAvatarSVG works in screen units where +34 is DOWN,
-     so the back-rack elbow is 34 BELOW the shoulder here. */
+  /* A straight arm has no separate elbow in the profile skeleton. */
   const elbow = s.elbow ? s.elbow
     : (inHands ? { x: (s.shoulder.x + s.bar.x) / 2, y: (s.shoulder.y + s.bar.y) / 2 } : { x: s.shoulder.x - 16, y: s.shoulder.y - 34 });
   /* On a bench the elbow is on the straight shoulder->hand line at lockout and stacks the forearm under
@@ -34830,16 +34887,20 @@ function liftSkeleton(thighDeg, leanDeg, barPos, lift) {
   const head = { x: shoulder.x + (L.neck + L.headR) * td.x, y: shoulder.y + (L.neck + L.headR) * td.y };
   // Squat/press: bar rides behind the shoulders (back rack). Upright: bar hangs in the hands,
   // straight below the shoulders. Curl: the upper arm hangs from the shoulder (slight forward set) and
-  // the forearm swings the bar up in front as the elbow flexes (thighDeg = flexion angle from down).
+  // thighDeg is the sweep down from the flexed arm.
   let bar, elbow;
   if (isCurl) {
     const down = { x: -td.x, y: -td.y };               // downward along the torso
     elbow = { x: shoulder.x + L.upperArm * down.x + 5, y: shoulder.y + L.upperArm * down.y };
-    const a = thighDeg * R;                            // 0 = arm extended down, growing = curled up-front
+    // The wrist anchor is at the bottom. Lower from the flexed position,
+    // then curl up on the drive. A long rep stops at full extension.
+    const a = Math.max(0, 155 - thighDeg) * R;
     bar = { x: elbow.x + L.forearm * Math.sin(a), y: elbow.y - L.forearm * Math.cos(a) };
   } else if (barInHands) {
     bar = { x: shoulder.x, y: shoulder.y - L.torso * 0.85 };   // arms hang straight; bar in the hands
   } else {
+    // Keep the upper arm behind the rib cage as the torso pitches forward.
+    elbow = { x: shoulder.x - 19 * td.y - 44 * td.x, y: shoulder.y + 19 * td.x - 44 * td.y };
     const bbase = { x: shoulder.x - frac * L.torso * td.x, y: shoulder.y - frac * L.torso * td.y };
     const nrm = { x: -td.y, y: td.x };
     bar = { x: bbase.x + BARBACK * nrm.x, y: bbase.y + BARBACK * nrm.y };
@@ -34985,103 +35046,165 @@ function liftCleanSkeleton(pct, leanDeg, L, jerk) {
     extents: [{ x: bar.x - PLATE_R, y: bar.y - PLATE_R }, { x: bar.x + PLATE_R, y: bar.y + PLATE_R }] };
 }
 
-/* Draw one character at one pose using a fixed transform `tf` ({T, sc}). Returns { markup, bar } with
-   the bar point in screen coords (so the caller can extend the bar-path trail). The stick gets a neon
-   glow; The Cleaner is a cylinder-shaded mannequin with ball joints; the slab bodies are unchanged. */
-function liftAvatarSVG(charKey, thighDeg, leanDeg, barPos, lift, tf, opts = {}) {
-  const c = LIFT_CHARS.find(x => x.key === charKey) || LIFT_CHARS[0];
-  const s = liftSkeleton(thighDeg, leanDeg, barPos, lift);
-  const heel = { x: s.ankle.x - 20, y: 0 }, toe = { x: s.ankle.x + s.foot, y: 0 };
-  const T = tf.T, sc = tf.sc;
-  const A = T(s.ankle), K = T(s.knee), Hi = T(s.hip), Sh = T(s.shoulder), Hd = T(s.head), Ba = T(s.bar), He = T(heel), To = T(toe);
-  const lw = c.limb * sc, plate = (s.plateR || 15) * sc, hr = s.headR * sc;
-  const seg = (a, b, w, col) => `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="${col}" stroke-width="${w.toFixed(1)}" stroke-linecap="round"/>`;
-  // A rounded "limb" as a cylinder: base + a thin shadow line on the far side and a highlight on the lit
-  // (upper) side. Cheap volume without a per-limb gradient.
-  const cyl = (a, b, w, col) => {
-    const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L, off = w * 0.26;
-    return seg(a, b, w, col)
-      + seg({ x: a.x - nx * off, y: a.y - ny * off }, { x: b.x - nx * off, y: b.y - ny * off }, w * 0.34, shade(col, 0.30))
-      + seg({ x: a.x + nx * off, y: a.y + ny * off }, { x: b.x + nx * off, y: b.y + ny * off }, w * 0.30, shade(col, -0.42));
-  };
-  const ball = (p, r) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${r.toFixed(1)}" fill="url(#ball_${c.key})"/>`;
-  let out = '';
-  /* The bench: a slab under the torso with two posts to the floor, before everything else so the body
-     lies on it. Pose ghosts omit it like they omit the plate. */
-  if (s.bench && !opts.ghost) {
-    const tl = T({ x: s.bench.x1, y: s.bench.yTop }), br = T({ x: s.bench.x2, y: s.bench.yBot });
-    const floorY = T({ x: 0, y: 0 }).y;
-    out += `<g class="lf-bench">`
-      + `<line x1="${(tl.x + 9 * sc).toFixed(1)}" y1="${br.y.toFixed(1)}" x2="${(tl.x + 9 * sc).toFixed(1)}" y2="${floorY.toFixed(1)}" stroke="#5f6b58" stroke-width="${(5 * sc).toFixed(1)}"/>`
-      + `<line x1="${(br.x - 9 * sc).toFixed(1)}" y1="${br.y.toFixed(1)}" x2="${(br.x - 9 * sc).toFixed(1)}" y2="${floorY.toFixed(1)}" stroke="#5f6b58" stroke-width="${(5 * sc).toFixed(1)}"/>`
-      + `<rect x="${tl.x.toFixed(1)}" y="${tl.y.toFixed(1)}" width="${(br.x - tl.x).toFixed(1)}" height="${(br.y - tl.y).toFixed(1)}" rx="${(3 * sc).toFixed(1)}" fill="#3b4634" stroke="#5f6b58" stroke-width="${(1.5 * sc).toFixed(1)}"/>`
-      + `</g>`;
-  }
-  out += seg(He, To, Math.max(4, lw * 0.6), c.line ? c.skin : c.skin);   // foot
-  // barbell: a loaded plate (outer disc + collar hub) seen end-on behind the shoulder. Pose ghosts
-  // omit it so the live bar and its path stay legible instead of becoming a stack of glowing plates.
-  if (!opts.ghost) {
-    /* A plate drawn at its real size (the deadlift's, which has to reach the floor) would hide the
-       shins and the bar path behind it, so it is see-through; the squat's token disc stays solid. */
-    const see = s.plateR ? ' fill-opacity="0.45"' : '';
-    out += `<circle cx="${Ba.x.toFixed(1)}" cy="${Ba.y.toFixed(1)}" r="${(plate + 3).toFixed(1)}" fill="#0a0d07"${see}/>`;
-    out += `<circle cx="${Ba.x.toFixed(1)}" cy="${Ba.y.toFixed(1)}" r="${plate.toFixed(1)}" fill="${c.line ? '#5f6b58' : shade(c.skin, 0.5)}"${see} stroke="${c.line ? c.skin : shade(c.skin, 0.62)}" stroke-width="${(2.5 * sc).toFixed(1)}"/>`;
-    out += `<circle cx="${Ba.x.toFixed(1)}" cy="${Ba.y.toFixed(1)}" r="${(plate * (s.plateR ? 0.16 : 0.34)).toFixed(1)}" fill="${c.line ? '#8fa07f' : shade(c.skin, 0.3)}"/>`;
-  }
-  // Near arm: from the shoulder down-and-back to a bent elbow, then the forearm up to grip the bar (a
-  // back squat holds the bar behind the shoulders). Drawn on top of the torso below, so it reads as the
-  // front arm; the elbow point is a fixed offset off the shoulder so it stays believable at any depth.
-  // Squat/press: the arm bends at the elbow back to the bar on the traps. Deadlift: the arm hangs
-  // straight (bar in the hands), so the "elbow" sits on the shoulder->bar line and the arm reads straight.
-  // A curl exposes its own elbow (upper arm hangs, forearm swings the bar up); other lifts place the
-  // elbow on the shoulder->bar line (bar in hands) or bent back to the traps (back rack).
-  const elbow = s.elbow ? T(s.elbow)
-    : (s.barInHands ? { x: (Sh.x + Ba.x) / 2, y: (Sh.y + Ba.y) / 2 } : { x: Sh.x - 16 * sc, y: Sh.y + 34 * sc });
-  const armW = lw * 0.6;
+/* Head art is local to the neck axis. The nose travels across the face as the
+   camera orbits. On the back half of the orbit only hair and headgear show. */
+function liftHeadSVG(c, head, neck, scale, yaw, pitch, bench, flex) {
+  const rad = Math.PI / 180, side = Math.cos(yaw * rad);
+  const front = bench ? Math.sin(pitch * rad) : Math.sin(yaw * rad);
+  const tilt = Math.atan2(head.x - neck.x, neck.y - head.y) / rad;
+  const ink = '#101b1b', hair = c.hair;
+  const x = Math.round(11 * Math.abs(side)), back = front < -0.42;
+  const smash = c.key === 'smash';
+  const size = scale * (smash ? 1.26 : 1.08);
+  let face = '';
   if (c.line) {
-    const glow = c.neon || c.skin;
-    let fig = seg(A, K, lw, glow) + seg(K, Hi, lw, glow) + seg(Hi, Sh, lw, glow) + seg(Sh, Hd, lw * 0.8, glow);
-    fig += seg(Sh, elbow, lw * 0.8, glow) + seg(elbow, Ba, lw * 0.8, glow);   // upper arm + forearm to bar
-    // Joint dots so the bends read as knee/hip/elbow joints, not sharp kinks (a bare stick zigzags).
-    const jr = Math.max(2.5, lw * 0.9);
-    for (const j of [A, K, Hi, elbow]) fig += `<circle cx="${j.x.toFixed(1)}" cy="${j.y.toFixed(1)}" r="${jr.toFixed(1)}" fill="#12160d" stroke="${glow}" stroke-width="${(2.4 * sc).toFixed(1)}"/>`;
-    fig += `<circle cx="${Hd.x.toFixed(1)}" cy="${Hd.y.toFixed(1)}" r="${hr.toFixed(1)}" fill="none" stroke="${glow}" stroke-width="${(4 * sc).toFixed(1)}"/>`;
-    out += `<g filter="url(#lfGlow)">${fig}</g>`;
-  } else if (c.shaded) {
-    // Wooden-mannequin: cylinder-shaded limbs, ball joints, a segmented (chest + pelvis) torso.
-    out += cyl(A, K, lw * 0.85, c.skin) + cyl(K, Hi, lw, c.skin);
-    if (c.short) out += cyl({ x: (K.x + Hi.x) / 2, y: (K.y + Hi.y) / 2 }, Hi, lw * 1.12, c.short);
-    const midT = { x: (Hi.x + Sh.x) / 2, y: (Hi.y + Sh.y) / 2 }, hw = c.hipW * sc, sw = c.shoW * sc;
-    out += cyl(Hi, midT, hw * 1.7, c.skin) + cyl(midT, Sh, sw * 1.5, c.skin) + cyl(Sh, Hd, lw * 0.7, c.skin);
-    out += cyl(Sh, elbow, armW, c.skin) + cyl(elbow, Ba, armW * 0.9, c.skin) + ball(elbow, armW * 0.6);   // near arm to bar
-    out += ball(Hi, hw * 0.95) + ball(K, lw * 0.62) + ball(A, lw * 0.5) + ball(Sh, sw * 0.78) + ball(Hd, hr);
-    const ang = -Math.atan2(s.td.x, s.td.y) * 180 / Math.PI;
-    let feat = '';
-    if (c.beanie) feat += `<path d="M ${(-hr - 1).toFixed(1)} 0 A ${(hr + 1).toFixed(1)} ${(hr + 1).toFixed(1)} 0 0 1 ${(hr + 1).toFixed(1)} 0 Z" fill="${c.beanie}"/>`;
-    feat += `<path d="M ${(hr * 0.9).toFixed(1)} ${(hr * 0.02).toFixed(1)} l ${(hr * 0.34).toFixed(1)} ${(hr * 0.16).toFixed(1)} l ${(-hr * 0.34).toFixed(1)} ${(hr * 0.16).toFixed(1)} Z" fill="${shade(c.skin, 0.12)}"/>`;   // nose
-    if (c.mustache) feat += `<rect x="${(hr * 0.2).toFixed(1)}" y="${(hr * 0.34).toFixed(1)}" width="${(hr * 0.7).toFixed(1)}" height="${(hr * 0.2).toFixed(1)}" fill="#3a2a20"/>`;
-    feat += `<circle cx="${(hr * 0.4).toFixed(1)}" cy="${(-hr * 0.05).toFixed(1)}" r="${(hr * 0.12).toFixed(1)}" fill="#111"/>`;   // forward eye
-    out += `<g transform="translate(${Hd.x.toFixed(1)} ${Hd.y.toFixed(1)}) rotate(${ang.toFixed(1)})">${feat}</g>`;
+    face = '<circle r="16" fill="#102321" stroke="#b6f36a" stroke-width="4"/>'
+      + (!back ? `<path d="M${x - 8} -2 h15" stroke="#eaffbc" stroke-width="4" stroke-linecap="round"/>` : '');
   } else {
-    // slab body (Smash / Golden Era), optionally with a soft glow
-    let body = seg(A, K, lw * 0.85, c.skin) + seg(K, Hi, lw, c.skin);
-    if (c.short) body += seg({ x: (K.x + Hi.x) / 2, y: (K.y + Hi.y) / 2 }, Hi, lw * 1.12, c.short);
-    const nx = -s.td.y, ny = s.td.x, hw = c.hipW * sc, sw = c.shoW * sc;
-    body += `<polygon points="${(Hi.x + nx * hw).toFixed(1)},${(Hi.y - ny * hw).toFixed(1)} ${(Sh.x + nx * sw).toFixed(1)},${(Sh.y - ny * sw).toFixed(1)} ${(Sh.x - nx * sw).toFixed(1)},${(Sh.y + ny * sw).toFixed(1)} ${(Hi.x - nx * hw).toFixed(1)},${(Hi.y + ny * hw).toFixed(1)}" fill="${c.skin}"/>`;
-    body += seg(Sh, Hd, lw * 0.7, c.skin);
-    body += `<circle cx="${Hd.x.toFixed(1)}" cy="${Hd.y.toFixed(1)}" r="${hr.toFixed(1)}" fill="${c.skin}"/>`;
-    body += seg(Sh, elbow, armW, shade(c.skin, 0.08)) + seg(elbow, Ba, armW * 0.9, shade(c.skin, 0.08));   // near arm to bar
-    // PROFILE face (the lifter faces forward, +x toward the toes): one eye + a nose bump, not two eyes.
-    const ang = -Math.atan2(s.td.x, s.td.y) * 180 / Math.PI;
-    let feat = '';
-    if (c.brow) feat += `<rect x="${(hr * 0.05).toFixed(1)}" y="${(-hr * 0.4).toFixed(1)}" width="${(hr * 0.8).toFixed(1)}" height="${(hr * 0.2).toFixed(1)}" fill="${shade(c.skin, 0.5)}"/>`;
-    if (c.headband) feat += `<rect x="${(-hr - 1).toFixed(1)}" y="${(-hr * 0.55).toFixed(1)}" width="${(2 * (hr + 1)).toFixed(1)}" height="${(hr * 0.3).toFixed(1)}" fill="${c.headband}"/>`;
-    feat += `<path d="M ${(hr * 0.9).toFixed(1)} ${(hr * 0.02).toFixed(1)} l ${(hr * 0.34).toFixed(1)} ${(hr * 0.16).toFixed(1)} l ${(-hr * 0.34).toFixed(1)} ${(hr * 0.16).toFixed(1)} Z" fill="${c.skin}"/>`;
-    feat += `<circle cx="${(hr * 0.4).toFixed(1)}" cy="${(-hr * 0.05).toFixed(1)}" r="${(hr * 0.12).toFixed(1)}" fill="#111"/>`;
-    body += `<g transform="translate(${Hd.x.toFixed(1)} ${Hd.y.toFixed(1)}) rotate(${ang.toFixed(1)})">${feat}</g>`;
-    out += c.glow ? `<g filter="url(#lfGlowSoft)">${body}</g>` : body;
+    face = `<path d="M-16 0 Q-16 -17 0 -17 Q16 -17 16 0 L16 10 Q15 17 7 17 H-2 Q-16 15 -16 0Z" fill="${back ? hair : c.skin}" stroke="${ink}" stroke-width="2"/>`;
+    if (smash && !back) {
+      face += '<path d="M-16 0 L-12 15 -5 20 15 20 19 9 15 2Z" fill="#53b66a" stroke="#123b31" stroke-width="2"/>'
+        + `<path d="M${x - 9} 13 l1 ${-3 - flex} 14 0 2 ${3 + flex}Z" fill="#fff4c9" stroke="#173329" stroke-width="1.6"/>`
+        + '<path d="M-10 11 l-1 -10 7 9 M14 10 l4 -9 1 10" fill="#fff4c9"/>';
+    }
+    if (!back) {
+      face += `<path d="M-15 -6 Q-12 13 12 15 Q-16 21 -15 -6" fill="${shade(c.skin, .24)}"/>`;
+      for (const dx of [-6, 6]) {
+        if (x + dx > 13) continue;
+        face += `<circle cx="${x + dx}" cy="1" r="2.2" fill="${ink}"/>`;
+        if (smash) face += `<path d="M${x + dx - 6} ${dx < 0 ? -3 : 1} l12 ${dx < 0 ? 4 : -4}" stroke="${ink}" stroke-width="5"/>`
+          + `<circle cx="${x + dx}" cy="2" r="2" fill="#ffe572"/>`;
+      }
+      if (x > 6) face += `<path d="M14 0 l6 6 -6 1" fill="${c.skin}"/>`;
+      if (c.key === 'cleaner') face += `<path d="M${x - 11} 12 q3 -9 11 -6 q8 -3 10 6 l-10 -2Z" fill="${hair}"/>`;
+      else if (!smash) face += `<path d="M${x - 6} 10 q5 ${c.key === 'golden' ? 5 : -3} 11 0" fill="none" stroke="${hair}" stroke-width="2.4"/>`;
+    }
+    if (c.key === 'cleaner') {
+      face += '<path d="M-17 -8 Q-21 -24 -5 -24 Q15 -24 16 -8Z" fill="#e77834"/>'
+        + '<rect x="-18" y="-12" width="36" height="8" rx="3" fill="#ffae4b"/><path d="M-10 -11v6 M-5 -11v6" stroke="#c46528" stroke-width="2"/>';
+    } else if (smash) {
+      face += `<path d="M-14 7 L-23 -11 -13 -9 -20 -24 -4 -17 -5 -31 10 -19 17 -21 14 -8 1 -12 -9 -7Z" fill="${hair}" stroke="#17262a" stroke-width="2"/>`
+        + '<path d="M-14 -18 L-4 -13 -6 -16 8 -11 -3 -26 -1 -16Z" fill="#35ceb7"/>';
+    } else {
+      face += `<path d="M-13 7 Q-25 1 -18 -10 Q-23 -22 -9 -22 Q2 -30 9 -21 Q24 -24 17 -9 L-9 -5Z" fill="${hair}"/>`
+        + '<path d="M-15 -8 l-15 -7 5 9 -8 6 18 -3Z" fill="#c83f35"/><rect x="-18" y="-12" width="36" height="7" rx="3" fill="#ff5947"/>';
+    }
   }
-  return { markup: out, bar: Ba };
+  return `<g transform="translate(${head.x.toFixed(1)} ${head.y.toFixed(1)}) rotate(${tilt.toFixed(1)}) scale(${side < 0 ? -size : size} ${size})">${face}</g>`;
+}
+
+/* One painter for both views. Profile projection collapses the two sides exactly,
+   so only draw the near limbs there. In orbit the projected depths order the parts. */
+function liftCharacterSVG(c, s, lift, tf, cam, ghost) {
+  const sk = liftSkeleton3D(s, lift), J = {};
+  const project = cam ? p => liftProject3D(p, cam) : p => ({ ...tf.T(p), f: 1, depth: -p.z });
+  for (const [key, pt] of Object.entries(sk.joints)) J[key] = project(pt);
+  const sc = cam ? cam.scale : tf.sc, yaw = cam ? cam.yaw : 0;
+  const side = Math.cos(yaw * Math.PI / 180);
+  const ink = '#10191c', steel = '#98a9b4', parts = [];
+  const n = v => v.toFixed(1);
+  const xy = p => n(p.x) + ',' + n(p.y);
+  const mid = (a, b, t = .5) => ({ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y),
+    depth: a.depth + t * (b.depth - a.depth), f: a.f + t * (b.f - a.f) });
+  const put = (p, svg, radius = 0) => parts.push({ depth: p.depth - radius, svg });
+  const line = (a, b, w, col) => `<path d="M${xy(a)} L${xy(b)}" stroke="${col}" stroke-width="${n(w * sc * (a.f + b.f) / 2)}" stroke-linecap="round"/>`;
+  const dot = (p, r, col, edge = ink, w = 2) => `<circle cx="${n(p.x)}" cy="${n(p.y)}" r="${n(r * sc * p.f)}" fill="${col}" stroke="${edge}" stroke-width="${n(w * sc * p.f)}"/>`;
+  // Taper in the projected bone's own frame. A foreshortened bone ends in a joint.
+  const muscle = (a, b, w, end, color) => {
+    const len = Math.hypot(b.x - a.x, b.y - a.y), unit = sc * (a.f + b.f) / 2;
+    if (len < .5) return dot(a, w / 2, color);
+    const r = w / 2, e = end / 2, d = len / unit;
+    return `<g transform="translate(${xy(a)}) rotate(${n(Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI)}) scale(${unit.toFixed(3)})">`
+      + `<path d="M0 ${-r} Q${n(.34*d)} ${-r*1.18} ${n(d)} ${-e} a${e} ${e} 0 0 1 0 ${end} L0 ${r} a${r} ${r} 0 0 1 0 ${-w}Z" fill="${color}" stroke="${ink}" stroke-width="2"/>`
+      + `<path d="M0 ${r} Q${n(.4*d)} ${r*.35} ${n(d)} ${e}Z" fill="#08142b" opacity=".32"/>`
+      + `<path d="M0 ${-r*.64} l${n(.48*d)} 1" stroke="#fff" stroke-opacity=".32" stroke-linecap="round" stroke-width="2.6"/></g>`;
+  };
+  const bone = (a, b, w, end, col) => c.line || ghost ? line(a, b, c.line ? 7 : w * .72, ghost ? '#9adfff' : c.skin) : muscle(a, b, w, end, col);
+  const joint = p => c.line && !ghost ? dot(p, 6, ink, c.skin, 3) : '';
+  const smash = c.key === 'smash';
+  const waist = J.pelvis, neck = J.neck, head = J.head;
+  const chestW = c.line ? 7 : c.chest + (1 - Math.abs(side)) * 15;
+  const stripe = (a, b, t, width, height, color) => {
+    const p = mid(a, b, t);
+    const angle = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
+    return `<rect x="${-width / 2}" y="${-height / 2}" width="${width}" height="${height}" rx="2" fill="${color}" transform="translate(${xy(p)}) rotate(${n(angle - 90)}) scale(${sc * p.f})"/>`;
+  };
+  const reach = Math.hypot(s.shoulder.x - s.bar.x, s.shoulder.y - s.bar.y);
+  const flex = 1 - Math.min(1, reach / 90);
+  const jaw = Math.round(5 * (s.barInHands && !s.deadlift ? flex : 1 - s.td.y));
+  put(mid(neck, head), smash && !ghost ? line(neck, head, 33, c.kit) : bone(neck, head, 17, 14, c.skin));
+  // Set the big chest below the neck so the jaw stays clear at full flexion.
+  const chest = smash ? mid(neck, waist, .18) : neck;
+  put(mid(waist, neck), bone(chest, waist, chestW, c.waist, c.kit)
+    + (smash && !ghost ? muscle(chest, mid(neck, waist, .32), chestW * .97, chestW * .81, c.skin)
+      + stripe(neck, waist, .38, 4, 26, '#31865b')
+      + stripe(neck, waist, .67, 30, 4, '#31865b')
+      + stripe(neck, waist, .75, 25, 4, '#31865b') : '')
+    + (ghost || c.line ? '' : line(waist, waist, c.waist + 2, c.shorts)
+      + stripe(waist, neck, .14, c.waist + 8, 14, ink)
+      + stripe(waist, neck, .14, c.waist + 5, 9, '#40505a')
+      + stripe(waist, neck, .14, 10, 9, c.trim)));
+  put(head, ghost ? dot(head, 16, 'none', '#9adfff', 4) : liftHeadSVG(c, head, neck, sc * head.f, yaw, cam ? cam.pitch : 0, !!s.bench, jaw));
+  if (cam) {
+    if (!smash) put(neck, bone(J.shoulderL, J.shoulderR, 20, 20, c.kit));
+    put(waist, bone(J.hipL, J.hipR, 23, 23, c.shorts));
+  }
+  let base = '';
+  if (s.bench && !ghost) {
+    const b = s.bench, at = (x, y, z = 0) => project({ x, y, z });
+    const l = at(b.x1, b.yBot), r = at(b.x2, b.yBot);
+    base += '<g class="lf-bench">';
+    for (const x of [b.x1 + 14, b.x2 - 14]) {
+      base += line(at(x, b.yBot), at(x, 4), 8, '#798c96') + line(at(x - 9, 4, -18), at(x + 9, 4, 18), 8, '#495866');
+    }
+    base += line(l, r, 14, ink) + line(l, r, 10, '#344657')
+      + line(at(b.x1, b.yTop - 2), at(b.x2, b.yTop - 2), 3, steel) + '</g>';
+  }
+  for (const k of cam ? ['L', 'R'] : ['L']) {
+    const hip = J['hip'+k], knee = J['knee'+k], ankle = J['ankle'+k], toe = J['toe'+k], heel = J['heel'+k];
+    const sh = J['shoulder'+k], el = J['elbow'+k], hand = J['hand'+k], plate = J['bar'+k];
+    const far = (k === 'L' ? side : -side) < 0;
+    const skin = far ? shade(c.skin, .29) : c.skin, w = c.limb;
+    const hem = mid(hip, knee, c.key === 'golden' ? .36 : .52);
+    put(mid(hip, knee), bone(hip, knee, w * 1.24, w * .74, skin)
+      + (ghost || c.line ? '' : muscle(hip, hem, w * 1.42, w * 1.2, c.shorts)
+        + stripe(hip, hem, .99, w * 1.22, 4, c.trim)) + joint(hip));
+    put(mid(knee, ankle), bone(knee, ankle, w * .9, w * .56, skin) + joint(knee));
+    const sole = p => ({ ...p, y: p.y - 4 * sc * p.f });
+    const a = sole(heel), b = sole(toe);
+    put(ankle, ghost || c.line ? bone(a, b, 10, 10) + joint(ankle)
+      : line(a, ankle, smash ? 21 : 15, ink) + line(ankle, mid(a, b, .78), smash ? 22 : 16, '#34404a')
+        + line(a, b, 9, ink) + line(a, b, 5, c.trim)
+        + line(ankle, mid(a, b, .48), 4, c.trim));
+    const upper = w * ((smash ? 1 : .81) + .23 * flex);
+    const cap = smash ? mid(sh, el, .14) : sh;
+    const biceps = smash && !ghost
+      ? muscle(mid(sh, el, .45), mid(sh, el, .68), upper * .97, upper * .81, skin) : '';
+    put(mid(sh, el), bone(sh, el, upper, w * .61, skin) + biceps
+      + (ghost || c.line ? joint(sh) : dot(cap, upper * .6, c.key === 'cleaner' ? c.kit : skin))
+      + (smash && !ghost ? stripe(sh, el, .04, 24, 5, '#abf599') : ''));
+    put(mid(el, hand), bone(el, hand, w * (smash ? .95 : .76), w * .5, skin) + joint(el)
+      + (ghost || c.line ? '' : line(mid(el, hand, .68), mid(el, hand, .78), w * .68, c.shorts))
+      + (smash && !ghost ? stripe(el, hand, .74, w * .72, 5, c.trim) : ''));
+    if (ghost) continue;
+    if (cam) {
+      const gripRadius = smash ? 17 : 0;
+      // Split at the grip so the far sleeve cannot overpaint the near hand.
+      put(mid(J.bar, hand), line(J.bar, hand, 6, steel), gripRadius);
+      put(mid(hand, plate), line(hand, plate, 7, steel), gripRadius);
+      put(hand, dot(hand, c.line ? 5 : w * (smash ? .45 : .36), c.line ? ink : skin, c.line ? c.skin : ink), gripRadius);
+    }
+    const r = (s.plateR || (lift === 'curl' ? 16 : 22)) * sc * plate.f, rx = r * Math.max(.22, Math.abs(side));
+    put(plate, `<g class="lf-plate" transform="translate(${xy(plate)}) scale(${n(rx)} ${n(r)})">`
+      + (s.plateR ? '<g opacity=".45">' : '<g>')
+      + '<circle r="1" fill="#111820" stroke="#070d11" stroke-width=".16"/><circle r=".86" fill="#34414b" stroke="#81959d" stroke-width=".09"/>'
+      + `<circle r=".64" fill="#18232c" stroke="${c.trim}" stroke-width=".09" stroke-dasharray=".86 .145"/>`
+      + '</g>' + (s.plateR ? '<circle r=".16" fill="#c5d0d4"/><circle r=".08" fill="#172229"/></g>'
+        : '<circle r=".31" fill="#c5d0d4"/><circle r=".17" fill="#172229"/></g>'));
+  }
+  parts.sort((a, b) => b.depth - a.depth);
+  const art = parts.map(p => p.svg).join('');
+  return base + (c.line && !ghost ? `<g filter="url(#lfGlow)">${art}</g>` : art);
 }
 
 /* Logged loads and corrected rep counts describe the workout. Column height encodes load only;
@@ -35338,7 +35461,7 @@ function liftWeightsKg(key) { try { return JSON.parse(localStorage.getItem('loam
 /* Saved-session edits override the recorded load; clearing an edit restores that load. */
 function liftSessionWeightsKg(D) {
   const edits = liftWeightsKg(D.key || '');
-  return (D.strength.sets || []).map((set, i) => edits[i] ?? (Object.hasOwn(set, 'weightKg') ? set.weightKg : set.plannedWeightKg) ?? null);
+  return (D.strength.sets || []).map((set, i) => edits[set.editIndex ?? i] ?? (Object.hasOwn(set, 'weightKg') ? set.weightKg : set.plannedWeightKg) ?? null);
 }
 function kgToDisp(kg) { return kg == null ? '' : +(liftUnit() === 'kg' ? kg : kg / KG_PER_LB).toFixed(1); }
 function dispToKg(v) { return (v == null || v === '' || isNaN(+v)) ? null : (liftUnit() === 'kg' ? +v : +v * KG_PER_LB); }
@@ -35513,16 +35636,18 @@ function liftHistorySection(history) {
 }
 function onLiftWeight(i, val) {
   const key = _liftD.key || '';
-  const w = liftWeightsKg(key); w[i] = dispToKg(val);
   const sets = (_liftDc.strength && _liftDc.strength.sets) || [];
+  const slot = j => sets[j]?.editIndex ?? j;
+  const w = liftWeightsKg(key), kg = dispToKg(val);
+  w[slot(i)] = kg;
   // Use corrected exercise labels; a relabelled bench set must not seed squat weights.
   // Only blank cells inherit a default, so later edits remain local to their set.
-  if (Number.isFinite(w[i]) && w[i] >= 0 && sets[i]) {
+  if (Number.isFinite(kg) && kg >= 0 && sets[i]) {
     const inputs = document.querySelectorAll('#strengthResults .wt-in');
     sets.forEach((set, j) => {
-      if (j !== i && w[j] == null && set.weightKg == null && set.plannedWeightKg == null && (set.lift || null) === (sets[i].lift || null)) {
-        w[j] = w[i];
-        if (inputs[j]) inputs[j].value = kgToDisp(w[j]);
+      if (j !== i && w[slot(j)] == null && set.weightKg == null && set.plannedWeightKg == null && (set.lift || null) === (sets[i].lift || null)) {
+        w[slot(j)] = kg;
+        if (inputs[j]) inputs[j].value = kgToDisp(kg);
       }
     });
   }
@@ -35651,7 +35776,10 @@ function liftApplyRepCorr(D) {
      render object without its sensors keeps the label-only path below. */
   let base = D;
   const countRules = l => l === 'bench' ? 'bench' : l === 'squat' ? 'squat' : 'other';
-  const benchMoved = (D.strength.sets || []).some((s, i) => lifts[i] && countRules(s.lift) !== countRules(lifts[i]));
+  const benchMoved = (D.strength.sets || []).some((s, i) => {
+    const label = lifts[s.editIndex ?? i];
+    return label && countRules(s.lift) !== countRules(label);
+  });
   /* Only over LIVE sensors. A cache replay carries the projected copy (cacheableRender: accel and gyro
      dropped, every wrist row cut to t and roll), and recounting that zeroes every wrist count and falls
      to the pocket counter -- 10/6/4/5/5/8 read 2/1/4/2/2/2 on the 2026-07-15 squats. */
@@ -35667,6 +35795,7 @@ function liftApplyRepCorr(D) {
   }
   let reread = false;
   let sets = (base.strength.sets || []).map((s, i) => {
+    i = s.editIndex ?? i;
     let out = s;
     if (corr[i] != null) out = { ...out, reps: corr[i], repSource: 'manual' };
     const l = lifts[i];
@@ -35694,6 +35823,7 @@ function liftApplyRepCorr(D) {
 /* A full re-render, unlike onLiftWeight: the lift reaches the tiles, the squat-only columns, the
    Spotter Cam's body, the history row and the coach. */
 function onLiftLift(i, val) {
+  i = _liftD.strength.sets[i].editIndex ?? i;
   const key = _liftD.key || '';
   const lifts = liftLiftCorr(key);
   const v = String(val == null ? '' : val).trim().toLowerCase();
@@ -35702,6 +35832,7 @@ function onLiftLift(i, val) {
   renderStrength(_liftD);
 }
 function onLiftDepth(i, val) {
+  i = _liftD.strength.sets[i].editIndex ?? i;
   const key = _liftD.key || '';
   const depths = liftDepthCorr(key);
   const v = String(val == null ? '' : val).trim().toLowerCase();
@@ -35710,6 +35841,7 @@ function onLiftDepth(i, val) {
   renderStrength(_liftD);   // the depth reaches the tiles, the Spotter Cam's target, the history row and the coach
 }
 function onLiftReps(i, val) {
+  i = _liftD.strength.sets[i].editIndex ?? i;
   const key = _liftD.key || '';
   const corr = liftRepsCorr(key);
   const s = String(val == null ? '' : val).trim();
@@ -35723,7 +35855,7 @@ function onLiftReps(i, val) {
    own clock: measured rep anchors preserve cadence, wrist phase timings split down from drive when
    present, and wrist ROM varies relative depth rep by rep. Bar position and the tapped depth target
    shape the side-view skeleton; its fore-aft bar path is explicitly labeled as a model. ---- */
-let _liftForm = { raf: 0, D: null, setIdx: 0, playing: true, t0: 0, tf: null, tfKey: '', planKey: '', plan: null, repIdx: -1, trail: [], ghosts: [] };
+let _liftForm = { raf: 0, D: null, setIdx: 0, playing: true, t0: 0, tf: null, tfKey: '', planKey: '', plan: null };
 function liftFormCharKey() { try { return localStorage.getItem('loam.liftChar') || 'stick'; } catch (e) { return 'stick'; } }
 /* Squat, deadlift, bench and curl have real, fact-driven poses (squat descent, hip hinge, the supine
    press, elbow-flexion curl). The clean and the clean and jerk have a MODELLED one (liftCleanSkeleton),
@@ -35878,7 +36010,10 @@ function liftRepFrame(plan, elapsedS) {
    different curves -- which would show as a depth difference that is ours rather than the lifter's. */
 function liftThighAt(dmax, phase, progress) {
   const p = Math.min(1, Math.max(0, +progress || 0));
-  const ease = 0.5 - 0.5 * Math.cos(Math.PI * p);
+  // A controlled descent and an earlier push out of the bottom, both
+  // stationary at the measured reversals, including a hold.
+  const u = phase === 'drive' ? p + .24 * p * (1 - p) : p;
+  const ease = .5 - .5 * Math.cos(Math.PI * u);
   if (phase === 'down') return dmax * ease;
   if (phase === 'pause') return dmax;
   if (phase === 'drive') return dmax * (1 - ease);
@@ -35951,7 +36086,7 @@ function liftDepthTargetSVG(set, dmax, leanDeg, barPos, lift, tf, t, below) {
    median and their labels must not land on top of each other when they do. When rep 1's line is the
    HIGHER of the two the caller swaps both (`above` here, `below` there), so each box is always on
    the outer side of its line and the two cannot meet at any spacing. A curl has no depth: its line
-   is the top of the curl, and says "range". */
+   is the bottom of the curl, and says "range". */
 function liftRefDepthSVG(refScale, targetDmax, leanDeg, barPos, lift, tf, t, above) {
   if (!(refScale > 0)) return '';
   /* On a bench the bar's lowest point is at body level, so a full-width line here runs through the
@@ -35965,7 +36100,7 @@ function liftRefDepthSVG(refScale, targetDmax, leanDeg, barPos, lift, tf, t, abo
     + `<text x="277" y="${(above ? y - 5 : y + 11).toFixed(1)}" text-anchor="end" fill="#8fd3ff" font-size="7.5" letter-spacing="0.7" font-family="'JetBrains Mono',monospace">${label}</text></g>`;
 }
 
-/* One frame of the replay as a standalone SVG string, advancing `st`'s trail and pose history. `st`
+/* One frame of the replay as a standalone SVG string. `st`
    is either the live `_liftForm` or a private state the video export owns, so the shared clip is
    drawn by the SAME function the page animates with rather than a second copy that could drift from
    it. `keyChanged` tells the live caller the transform was rebuilt (its cue to refresh the caption
@@ -35974,15 +36109,13 @@ function liftFormCompose(st, set, elapsedS) {
   const planKey = st.setIdx + ':' + set.reps + ':' + set.tempoS + ':'
     + JSON.stringify(set.repTimes || []) + ':' + JSON.stringify(set.repPhaseTimes || []) + ':' + JSON.stringify(set.repDepthsM || [])
     + ':' + JSON.stringify(set.repThighDeg || []);
-  if (!st.plan || st.planKey !== planKey) { st.plan = liftRepTimeline(set); st.planKey = planKey; st.repIdx = -1; }
+  if (!st.plan || st.planKey !== planKey) { st.plan = liftRepTimeline(set); st.planKey = planKey; }
   const frame = liftRepFrame(st.plan, elapsedS);
   const targetDmax = liftDepthMaxDeg(set), dmax = targetDmax * frame.depthScale, ln = liftLeanDeg(set);
   const thigh = liftThighAt(dmax, frame.phase, frame.progress);
-  const ghostOn = liftGhostEnabled();
+  const ghostOn = st.ghostOn ?? liftGhostEnabled();
   const ghostRead = ghostOn ? liftGhostRead(st.plan, frame) : null;
-  const ck = liftFormCharKey(), c = LIFT_CHARS.find(x => x.key === ck) || LIFT_CHARS[0], bp = liftBarPos(set), lk = liftFormLift(set);
-  // A fixed transform per (character, set, pose params) so the figure keeps one scale and the bar-path
-  // trail lives in a stable frame; recompute (and drop the trail/ghosts) only when any of those change.
+  const ck = st.character ?? liftFormCharKey(), c = LIFT_CHARS.find(x => x.key === ck) || LIFT_CHARS[0], bp = liftBarPos(set), lk = liftFormLift(set);
   const maxDmax = targetDmax * Math.max(...st.plan.reps.map(r => r.depthScale));
   /* Where a reference line will be drawn, the figure is fitted into the left two thirds so the
      lines' labels have a gutter of their own on the right. Centred, the lifter stood on both labels
@@ -35991,130 +36124,98 @@ function liftFormCompose(st, set, elapsedS) {
   const hasTarget = lk === 'squat' && ['parallel', 'full', 'partial'].includes(set.depthTarget);
   const hasRef = ghostOn && st.plan.depthMeasured && !st.plan.floorPull && st.plan.reps.length > 1;
   const gutter = (lk === 'squat' || lk === 'curl') && (hasTarget || hasRef);
-  const key = ck + ':' + st.setIdx + ':' + maxDmax + ':' + ln + ':' + bp + ':' + lk + ':' + planKey + ':' + (ghostOn ? 'g1' : 'g0') + (gutter ? ':gut' : '');
+  const orbit = st.orbit ?? liftForm3DEnabled();
+  const key = ck + ':' + orbit + ':' + st.setIdx + ':' + maxDmax + ':' + ln + ':' + bp + ':' + lk + ':' + planKey + ':' + (ghostOn ? 'g1' : 'g0') + (gutter ? ':gut' : '');
   let keyChanged = false;
   if (st.tfKey !== key) {
     /* A clean and jerk is FITTED to its clean. Fitted to the jerk's lockout, 1.4 body heights up,
        the lifter stood at 70% size for the whole set to make room for a fraction of each rep; the
        frame now zooms out as the bar goes overhead instead (`zoom`, below). */
-    st.tf = liftFitTransform(c, maxDmax, ln, bp, lk === 'cleanjerk' ? 'clean' : lk, 12, 8, gutter ? 196 : 276, 292); st.tfKey = key; st.trail = []; st.ghosts = [];
+    st.tf = liftFitTransform(maxDmax, ln, bp, lk === 'cleanjerk' ? 'clean' : lk, 12, 8, gutter ? 196 : 276, 274); st.tfKey = key;
     keyChanged = true;
   }
-  /* A new rep may have a different measured ROM. Do not smear the previous rep's model path or pose
-     ghosts into it; the comparison should be between clean repetitions, not accumulated neon. */
-  if (st.repIdx !== frame.repIdx) { st.repIdx = frame.repIdx; st.trail = []; st.ghosts = []; }
-  if (liftForm3DEnabled()) return liftFormCompose3D(st, set, frame, { targetDmax, ln, bp, lk, thigh, ghostRead, c, keyChanged, hasTarget });
-  /* Rep 1's line above the target's (rep 1 was the shallower): the two labels swap sides. */
-  const barY = (d) => st.tf.T(liftSkeleton(d, ln, bp, lk).bar).y;
-  const swap = hasTarget && !!ghostRead && barY(targetDmax * ghostRead.depthScale) < barY(targetDmax);
-  const cur = liftAvatarSVG(ck, thigh, ln, bp, lk, st.tf);
-  st.trail.push(cur.bar); if (st.trail.length > 26) st.trail.shift();       // bar-path history (all chars)
-  st.ghosts.push(thigh); if (st.ghosts.length > 6) st.ghosts.shift();       // pose history for the stick trail
-  const trailCol = c.neon || (c.glow ? c.skin : '#7fe0a0');
+  const view = st.cam || { yaw: 35, pitch: 18 };
+  const cam = orbit ? liftCamera3D(view.yaw, view.pitch, 300, 320) : null;
+  if (cam) {
+    if (lk === 'cleanjerk') { cam.scale *= .7; cam.lookY = 245; }
+    else if (lk === 'bench') { cam.lookY = 76; cam.scale = .70; }
+    // Leave room for hair and headgear at lockout, even with the camera tilted.
+    else if (lk !== 'clean') cam.scale *= 1.04;
+  }
+  const pose = angle => liftSkeleton(angle, ln, bp, lk);
+  const draw = (angle, ghost) => liftCharacterSVG(c, pose(angle), lk, st.tf, cam, ghost);
+  const trailCol = c.line ? c.skin : '#82e5be';
+
+  // Sample a fixed time span inside this rep. A slow export and a 120 Hz display
+  // get the same trail, including while paused or orbiting a frozen frame.
+  const t = elapsedS % st.plan.durationS, start = st.plan.reps[frame.repIdx].startS;
+  const trail = [];
   let ghosts = '';
-  if (c.line) {   // two quiet body-only ghosts keep the live Stick + bar dominant
-    for (let g = 1; g <= 2 && st.ghosts.length - 1 - g >= 0; g++) {
-      const gh = liftAvatarSVG(ck, st.ghosts[st.ghosts.length - 1 - g], ln, bp, lk, st.tf, { ghost: true });
-      ghosts += `<g opacity="${(0.19 - g * 0.05).toFixed(2)}">${gh.markup}</g>`;
+  for (let i = 12; i >= 0; i--) {
+    const at = t - i / 36;
+    if (at < start) continue;
+    const f = liftRepFrame(st.plan, at);
+    const angle = liftThighAt(dmax, f.phase, f.progress);
+    const bar = pose(angle).bar;
+    trail.push(cam ? liftProject3D({ ...bar, z: 0 }, cam) : st.tf.T(bar));
+    if (c.line && !cam && (i === 2 || i === 4) && Math.abs(angle - thigh) > 2) {
+      ghosts += `<g opacity="${i === 2 ? .14 : .08}">${draw(angle, true)}</g>`;
     }
   }
-  /* The jerk's zoom: about the midfoot on the floor, so the feet and the midfoot line stay put, and
-     by exactly as much as keeps the top of the plates under the frame's top label. */
-  let zoom = '';
-  if (lk === 'cleanjerk') {
-    const foot = st.tf.T({ x: liftSkeleton(0, ln, bp, lk).ankle.x + 46 * 0.15, y: 0 });
-    const top = cur.bar.y - (liftSkeleton(thigh, ln, bp, lk).plateR || 14) * st.tf.sc - 4;
-    const z = top < 26 ? (foot.y - 26) / (foot.y - top) : 1;
-    if (z < 1) zoom = ` transform="translate(${foot.x.toFixed(1)} ${foot.y.toFixed(1)}) scale(${z.toFixed(4)}) translate(${(-foot.x).toFixed(1)} ${(-foot.y).toFixed(1)})"`;
-  }
-  /* The guide's dotted path zooms with the scene; its label is a fixed corner of the frame. */
-  const guide = liftBarGuideSVG(dmax, ln, bp, lk, st.tf, trailCol, loamT), guideText = guide.indexOf('<text');
-  let refGhost = '';
   if (ghostRead && !ghostRead.isRef) {
-    const gh = liftAvatarSVG(ck, liftThighAt(targetDmax * ghostRead.depthScale, frame.phase, frame.progress),
-      ln, bp, lk, st.tf, { ghost: true });
-    refGhost = `<g class="lf-ref-ghost" opacity="0.34">${gh.markup}</g>`;
+    const ref = liftThighAt(targetDmax * ghostRead.depthScale, frame.phase, frame.progress);
+    ghosts += `<g class="lf-ref-ghost" opacity=".34">${draw(ref, true)}</g>`;
   }
-  const svg = `<svg viewBox="0 0 300 320" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet">`
-    + `<defs><linearGradient id="lfBg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#20291b"/><stop offset="100%" stop-color="#0a0d07"/></linearGradient>`
-    + `<filter id="lfGlow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="3.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>`
-    + `<filter id="lfGlowSoft" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="1.6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>`
-    + liftCharDefs(c) + `</defs>`
-    + `<rect width="300" height="320" rx="12" fill="url(#lfBg)"/>`
-    + `<line x1="18" y1="300" x2="282" y2="300" stroke="#7fb069" stroke-opacity="0.25" stroke-width="2"/>`
-    + (() => { if (lk === 'bench') return ''; const mf = st.tf.T({ x: liftSkeleton(0, ln, bp, lk).ankle.x + 46 * 0.15, y: 0 }).x.toFixed(1); return `<g class="lf-midfoot"><line x1="${mf}" y1="300" x2="${mf}" y2="24" stroke="#7fb069" stroke-opacity="0.22" stroke-width="1" stroke-dasharray="3 6"/><text x="${(+mf + 4).toFixed(1)}" y="294" fill="#7fb069" fill-opacity="0.62" font-size="7.5" letter-spacing="0.8" font-family="'JetBrains Mono',monospace">${loamT('MIDFOOT')}</text></g>`; })()
-    + liftDepthTargetSVG(set, targetDmax, ln, bp, lk, st.tf, loamT, swap)
-    + (ghostRead ? liftRefDepthSVG(ghostRead.depthScale, targetDmax, ln, bp, lk, st.tf, loamT, swap) : '')
-    + guide.slice(guideText, -4)
-    + `<g class="lf-scene"${zoom}>`
-    + guide.slice(0, guideText) + '</g>'
-    + refGhost
-    + ghosts
-    + liftTrailSVG(st.trail, trailCol)
-    + cur.markup
-    + `</g></svg>`;
-  return { svg, frame, ghostRead, keyChanged };
-}
 
-/* The 3D frame. Same facts as the 2D composer (pose from measured depth and cadence, the rep-1 ghost at
-   the same point in the movement), a modelled stance and grip, a camera the lifter orbits by dragging
-   and that drifts slowly on its own while the replay plays. The 3D bar-path trail is kept in MODEL
-   space and re-projected every frame, so turning the camera turns the trail with the figure. */
-function liftFormCompose3D(st, set, frame, P) {
-  const cam3 = st.cam || (st.cam = { yaw: 35, pitch: 18 });
-  const cam = liftCamera3D(cam3.yaw, cam3.pitch, 300, 320);
-  /* The default camera frames a standing lifter. A jerk's lockout puts the plates 1.4 body heights
-     up, so that one lift is seen from further back and aimed higher, for the whole set. */
-  if (P.lk === 'cleanjerk') { cam.scale *= 0.7; cam.lookY = 245; }
-  /* liftCamera3D's scale leaves a standing lifter at two thirds of the stage. 1.12 is the most that
-     keeps a squat, a deadlift and a curl inside the frame at every yaw and pitch the drag allows
-     (measured: head 8 px under the top edge). The bench is limited by its length and the clean by
-     its catch, and both already reach the edge at 1. */
-  else if (P.lk !== 'bench' && P.lk !== 'clean') cam.scale *= 1.12;
-  const col = P.c.neon || P.c.skin;
-  const sk = liftSkeleton3D(liftSkeleton(P.thigh, P.ln, P.bp, P.lk), P.lk);
-  if (!st.trail3 || P.keyChanged || st.trail3Rep !== frame.repIdx) { st.trail3 = []; st.trail3Rep = frame.repIdx; }
-  const last = st.trail3[st.trail3.length - 1];
-  if (!last || last.x !== sk.joints.bar.x || last.y !== sk.joints.bar.y) st.trail3.push(sk.joints.bar);
-  if (st.trail3.length > 26) st.trail3.shift();
-  const trail = st.trail3.map(p => liftProject3D(p, cam));
-  let refGhost = '';
-  if (P.ghostRead && !P.ghostRead.isRef) {
-    const gsk = liftSkeleton3D(liftSkeleton(liftThighAt(P.targetDmax * P.ghostRead.depthScale, frame.phase, frame.progress), P.ln, P.bp, P.lk), P.lk);
-    refGhost = `<g class="lf-ref-ghost" opacity="0.3">${liftFigure3DSVG(liftFigure3D(gsk, cam), col, { lineWidth: 6 })}</g>`;
-  }
-  const fig = liftFigure3D(sk, cam);
   const label = `font-family="'JetBrains Mono',monospace"`;
-  /* The side view's two reference lines, in 3D: each is the BAR at that depth, drawn a little wider
-     than the plates, so the live bar meets it at the bottom of a rep that reached it. Named in a
-     corner legend rather than beside the line, because a label that orbits with the scene jitters;
-     bottom right, since the lifter's head owns the top of the frame at lockout. */
-  let refs = '', legendY = 310;
-  const refBar = (d, colr, dash, cls, text) => {
-    const b = liftSkeleton(d, P.ln, P.bp, P.lk).bar;
-    const a = liftProject3D({ x: b.x, y: b.y, z: -84 }, cam), e = liftProject3D({ x: b.x, y: b.y, z: 84 }, cam);
-    refs += `<g class="${cls}"><line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${e.x.toFixed(1)}" y2="${e.y.toFixed(1)}" stroke="${colr}" stroke-width="1.4" stroke-opacity="0.8" stroke-dasharray="${dash}"/>`
-      + `<line x1="${(264 - text.length * 5.3).toFixed(1)}" y1="${legendY - 2.5}" x2="${(280 - text.length * 5.3).toFixed(1)}" y2="${legendY - 2.5}" stroke="${colr}" stroke-width="1.4" stroke-opacity="0.8" stroke-dasharray="${dash}"/>`
-      + `<text x="288" y="${legendY}" text-anchor="end" fill="${colr}" fill-opacity="0.85" font-size="7.5" letter-spacing="0.7" ${label}>${text}</text></g>`;
-    legendY -= 12;
-  };
-  if (P.hasTarget) refBar(P.targetDmax, '#e0a458', '5 5', 'lf-depth-target',
-    set.depthTarget === 'parallel' ? loamT('PARALLEL TARGET · TAPPED') : set.depthTarget === 'partial' ? loamT('PARTIAL TARGET · TAPPED') : loamT('FULL TARGET · TAPPED'));
-  if (P.ghostRead && P.lk !== 'bench') refBar(P.targetDmax * P.ghostRead.depthScale, '#8fd3ff', '2 5', 'lf-ref-depth',
-    P.lk === 'curl' ? loamT('REP 1 RANGE · MEASURED') : loamT('REP 1 DEPTH · MEASURED'));
+  let guides = '', zoom = '', path = '';
+  if (cam) {
+    /* The side view's two reference lines, in 3D: each is the BAR at that depth, drawn a little wider
+       than the plates, so the live bar meets it at the bottom of a rep that reached it. Named in a
+       corner legend rather than beside the line, because a label that orbits with the scene jitters;
+       bottom right, since the lifter's head owns the top of the frame at lockout. */
+    let refs = '', legendY = 310;
+    const refBar = (d, colr, dash, cls, text) => {
+      const b = liftSkeleton(d, ln, bp, lk).bar;
+      const a = liftProject3D({ x: b.x, y: b.y, z: -84 }, cam), e = liftProject3D({ x: b.x, y: b.y, z: 84 }, cam);
+      refs += `<g class="${cls}"><line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${e.x.toFixed(1)}" y2="${e.y.toFixed(1)}" stroke="${colr}" stroke-width="1.4" stroke-opacity="0.8" stroke-dasharray="${dash}"/>`
+        + `<line x1="${(264 - text.length * 5.3).toFixed(1)}" y1="${legendY - 2.5}" x2="${(280 - text.length * 5.3).toFixed(1)}" y2="${legendY - 2.5}" stroke="${colr}" stroke-width="1.4" stroke-opacity="0.8" stroke-dasharray="${dash}"/>`
+        + `<text x="288" y="${legendY}" text-anchor="end" fill="${colr}" fill-opacity="0.85" font-size="7.5" letter-spacing="0.7" ${label}>${text}</text></g>`;
+      legendY -= 12;
+    };
+    if (hasTarget) refBar(targetDmax, '#e0a458', '5 5', 'lf-depth-target',
+      set.depthTarget === 'parallel' ? loamT('PARALLEL TARGET · TAPPED') : set.depthTarget === 'partial' ? loamT('PARTIAL TARGET · TAPPED') : loamT('FULL TARGET · TAPPED'));
+    if (ghostRead && lk !== 'bench') refBar(targetDmax * ghostRead.depthScale, '#8fd3ff', '2 5', 'lf-ref-depth',
+      lk === 'curl' ? loamT('REP 1 RANGE · MEASURED') : loamT('REP 1 DEPTH · MEASURED'));
+    guides = `<g class="lf-ground">${liftGround3DSVG(cam, lk === 'bench' ? { half: 180, step: 45 } : {})}</g>`
+      + refs
+      + `<text x="12" y="310" fill="#99bf94" font-size="8" letter-spacing=".8" ${label}>${loamT('3D · MODELLED STANCE')}</text>`
+      + `<text x="288" y="16" text-anchor="end" fill="#bdccc4" font-size="8" letter-spacing=".6" ${label}>${loamT('DRAG TO ORBIT')}</text>`;
+  } else {
+    const barY = d => st.tf.T(pose(d).bar).y;
+    const swap = hasTarget && !!ghostRead && barY(targetDmax * ghostRead.depthScale) < barY(targetDmax);
+    const foot = st.tf.T({ x: pose(0).ankle.x + 46 * .15, y: 0 });
+    const mf = foot.x;
+    // Keep the jerk's lockout on screen without shrinking its clean.
+    if (lk === 'cleanjerk') {
+      const top = barY(thigh) - pose(thigh).plateR * st.tf.sc - 4;
+      const z = top < 26 ? (foot.y - 26) / (foot.y - top) : 1;
+      if (z < 1) zoom = ` transform="translate(${foot.x} ${foot.y}) scale(${z}) translate(${-foot.x} ${-foot.y})"`;
+    }
+    const guide = liftBarGuideSVG(dmax, ln, bp, lk, st.tf, trailCol, loamT), guideText = guide.indexOf('<text');
+    path = guide.slice(0, guideText) + '</g>';
+    guides = '<path d="M18 282 H282" stroke="#759887" stroke-opacity=".55" stroke-width="2"/>'
+      + (lk === 'bench' ? '' : `<g class="lf-midfoot"><path d="M${mf} 282 V24" stroke="#a3c99f" stroke-opacity=".28" stroke-dasharray="3 6"/><text x="${mf}" y="299" text-anchor="middle" fill="#99bf94" font-size="8" letter-spacing=".8" ${label}>${loamT('MIDFOOT')}</text></g>`)
+      + liftDepthTargetSVG(set, targetDmax, ln, bp, lk, st.tf, loamT, swap)
+      + (ghostRead ? liftRefDepthSVG(ghostRead.depthScale, targetDmax, ln, bp, lk, st.tf, loamT, swap) : '')
+      + guide.slice(guideText, -4);
+  }
   const svg = `<svg viewBox="0 0 300 320" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet">`
-    + `<defs><linearGradient id="lfBg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#20291b"/><stop offset="100%" stop-color="#0a0d07"/></linearGradient>`
-    + `<filter id="lfGlow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="3.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>`
+    + `<defs><radialGradient id="lfBg" cy="42%" r="75%"><stop stop-color="#243831"/><stop offset="1" stop-color="#0b1315"/></radialGradient>`
+    + `<filter id="lfGlow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="2.4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>`
     + `<rect width="300" height="320" rx="12" fill="url(#lfBg)"/>`
-    + `<g class="lf-ground">${liftGround3DSVG(cam)}</g>`
-    + refs
-    + refGhost
-    + liftTrailSVG(trail, col)
-    + `<g filter="url(#lfGlow)">${liftFigure3DSVG(fig, col, { lineWidth: 7 })}</g>`
-    + `<text x="12" y="310" fill="#7fb069" fill-opacity="0.7" font-size="7.5" letter-spacing="0.8" ${label}>${loamT('3D · MODELLED STANCE')}</text>`
-    + `<text x="288" y="16" text-anchor="end" fill="#c8d0c0" fill-opacity="0.55" font-size="7.5" letter-spacing="0.6" ${label}>${loamT('DRAG TO ORBIT')}</text>`
-    + `</svg>`;
-  return { svg, frame, ghostRead: P.ghostRead, keyChanged: P.keyChanged };
+    + guides + `<g class="lf-scene"${zoom}>` + path + ghosts + liftTrailSVG(trail, trailCol) + draw(thigh, false) + '</g></svg>';
+  return { svg, frame, ghostRead, keyChanged };
 }
 /* On by default (owner, 2026-10-31). The side view stays one tap away and is the only one that draws
    the bar guide and the midfoot line (the depth target and rep 1's depth are in both since
@@ -36270,15 +36371,12 @@ function liftFormKick() {
   st.raf = requestAnimationFrame(liftFormFrame);
 }
 /* Redraw after a change of LOOK (character, ghost, 3D): the clock stays where it is. */
-function liftFormRefresh() { _liftForm.trail = []; _liftForm.ghosts = []; _liftForm.trail3 = []; liftFormPaint(); liftFormKick(); }
-/* Move the clock. The trails are dropped because they are the bar's recent history, and after a
-   jump there is none. */
+function liftFormRefresh() { liftFormPaint(); liftFormKick(); }
 function liftFormSeek(elapsedS) {
   const st = _liftForm;
   if (!st.D) return;
   const dur = st.plan ? st.plan.durationS : 0;
   st.elapsed = Math.max(0, Math.min(Math.max(0, dur - 0.001), +elapsedS || 0));
-  st.repIdx = -1; st.trail = []; st.ghosts = []; st.trail3 = [];
   liftFormPaint();
 }
 /* Previous / next rep. Playing, a rep is entered at its start; paused, at its bottom, which is the
@@ -36368,7 +36466,7 @@ function liftFormShowNoPose(set) {
 function liftFormStart() {
   const st = _liftForm;
   cancelAnimationFrame(st.raf); st.raf = 0;
-  st.elapsed = 0; st.lastTs = 0; st.repIdx = -1; st.trail = []; st.ghosts = []; st.trail3 = [];
+  st.elapsed = 0; st.lastTs = 0;
   if (!st.playing && st.D && st.D.strength) {
     const set = st.D.strength.sets[st.setIdx] || st.D.strength.sets[0];
     if (set && !liftFormNoPose(set)) st.elapsed = liftRepTimeline(set).reps[0].bottomS;
@@ -36383,12 +36481,12 @@ function liftFormStart() {
 function liftFormStop() {
   cancelAnimationFrame(_liftForm.raf);
   if (_liftForm.io) { _liftForm.io.disconnect(); _liftForm.io = null; }
-  _liftForm.raf = 0; _liftForm.playing = false; _liftForm.D = null; _liftForm.tfKey = ''; _liftForm.planKey = ''; _liftForm.plan = null; _liftForm.repIdx = -1;
+  _liftForm.raf = 0; _liftForm.playing = false; _liftForm.D = null; _liftForm.tfKey = ''; _liftForm.planKey = ''; _liftForm.plan = null;
 }
 /* The write is best-effort: private mode / a full quota throws, and letting that escape would take
    the character switch (and the replay restart below it) down with it. Same guard every other
    preference write on this page uses; the pick still applies to this render. */
-function setLiftFormChar(k) { try { localStorage.setItem('loam.liftChar', k); } catch (e) { /* private mode / quota */ } document.querySelectorAll('.lf-char').forEach(b => b.classList.toggle('on', b.dataset.k === k)); liftClipInvalidate(); liftFormRefresh(); }
+function setLiftFormChar(k) { try { localStorage.setItem('loam.liftChar', k); } catch (e) { /* private mode / quota */ } document.querySelectorAll('.lf-char[data-k]').forEach(b => b.classList.toggle('on', b.dataset.k === k)); liftClipInvalidate(); liftFormRefresh(); }
 /* Default ON, which is a deliberate departure from "opt-in". The ghost is only ever drawn where the
    wrist measured a depth for EVERY rep of the set, so wherever it appears it has a real comparison to
    make -- and a comparison nobody switches on is a comparison nobody sees. Off is one tap and sticks. */
@@ -36477,7 +36575,9 @@ async function shareLiftForm() {
   const setIdx = _liftForm.setIdx;
   const set = D && D.strength.sets[setIdx];
   if (!set || liftFormNoPose(set)) return;
-  const key = setIdx + ':' + liftFormCharKey() + ':' + liftGhostEnabled();
+  // Freeze the look at record time, even if the live camera or character changes.
+  const look = { character: liftFormCharKey(), ghostOn: liftGhostEnabled(), orbit: liftForm3DEnabled() };
+  const key = [setIdx, look.character, look.ghostOn, look.orbit].join(':');
   /* The second tap of the web path: the recording outlived the tap's user activation, so the share
      sheet refused it, and this tap -- a fresh gesture -- is what delivers it. */
   /* The key names the set and the look, not the SESSION, so the recording is compared too: a clip
@@ -36499,7 +36599,7 @@ async function shareLiftForm() {
     const ctx = canvas.getContext('2d');
     /* The clip is shot from where the lifter left the camera, and drifts as the live view does. */
     const liveCam = _liftForm.cam ? { yaw: _liftForm.cam.yaw, pitch: _liftForm.cam.pitch } : null;
-    const fresh = () => ({ setIdx, plan: null, planKey: '', tf: null, tfKey: '', trail: [], ghosts: [], repIdx: -1, cam: liveCam ? { ...liveCam } : undefined });
+    const fresh = () => ({ setIdx, ...look, cam: liveCam ? { ...liveCam } : undefined });
     const plan = liftRepTimeline(set);
     /* A set longer than the cap is cut, and the footer says so rather than passing for the whole set. */
     const setLabel = liftClipSetLabel(set, setIdx)
@@ -36509,7 +36609,7 @@ async function shareLiftForm() {
       liftClipPaint(ctx, await liftClipRaster(svg), {
         rep: loamT('Rep {n} / {total}', { n: frame.repIdx + 1, total: st.plan.reps.length }),
         phase: frame.phase, phaseWord: liftPhaseWord(frame.phase), setLabel,
-        provenance: liftForm3DEnabled()
+        provenance: look.orbit
           ? (st.plan.cadenceMeasured ? loamT('Rep timing measured · 3D pose modeled') : loamT('Median tempo · 3D pose modeled'))
           : (st.plan.cadenceMeasured ? loamT('Rep timing measured · side-view pose modeled') : loamT('Median tempo · side-view pose modeled')),
       });
@@ -38694,9 +38794,10 @@ function renderStrength(D) {
   _lastRender = { fn: renderStrength, D };
   const Dc = liftApplyRepCorr(D);           // corrections layered on: every surface below renders from Dc
   _liftDc = Dc;
-  const corr = liftRepsCorr(D.key || '');
-  const liftSel = liftLiftCorr(D.key || '');   // per-set relabels, '' where the recording stands
-  const depthSel = liftDepthCorr(D.key || '');   // per-set depth relabels, the same way
+  const bySet = values => D.strength.sets.map((s, i) => values[s.editIndex ?? i]);
+  const corr = bySet(liftRepsCorr(D.key || ''));
+  const liftSel = bySet(liftLiftCorr(D.key || ''));   // per-set relabels, '' where the recording stands
+  const depthSel = bySet(liftDepthCorr(D.key || ''));   // per-set depth relabels, the same way
   const rawSets = D.strength.sets;          // what the recording said: the lift each Exercise picker's top option names
   /* The counter's own per-set counts, for the corrected-value tooltip: the analysis as run, or as run
      again under a Bench relabel (liftApplyRepCorr), since that is what a cleared cell falls back to. */
@@ -47874,7 +47975,7 @@ const LOAM_NB = {
   'No Apple Watch wrist data this turn.': 'Ingen Apple Watch-data fra håndleddet i denne svingen.',
   'Use Lap differences to compare the same corner across laps in this recording. Most scrubbed highlights speed loss within one corner; it does not identify a mistake.': 'Bruk Forskjeller mellom runder for å sammenligne samme sving mellom runder i dette opptaket. Mest fartstap fremhever fartstap i én sving; det betyr ikke at noe ble gjort feil.',
   'Use Lap differences to compare the same turn across runs in this recording.': 'Bruk Forskjeller mellom runder for å sammenligne samme sving mellom nedkjøringer i dette opptaket.',
-  'The figure is a schematic driven by phone tilt. The pale needle marks peak tilt change; the head needle shows relative AirPods movement with drift removed. The map locates the recording, not a precise line through the terrain. GPS speed traces and corner speeds from a FIT file may differ.': 'Figuren er skjematisk og styres av telefonhelning. Den lyse nålen markerer størst endring; hodenålen viser relativ AirPods-bevegelse med drift fjernet. Kartet plasserer opptaket, ikke et presist sporvalg. GPS-fart og svingfart fra en FIT-fil kan avvike.',
+  'The figure and the trace below it follow phone tilt. The pale mark shows peak tilt. The helmet arrow shows relative AirPods movement with drift removed. The scenery is illustrative. The map locates the recording, not a precise line through the terrain. GPS speed traces and corner speeds from a FIT file may differ.': 'Figuren og kurven under følger telefonens helning. Den lyse streken viser største helning. Pilen på hjelmen viser relativ AirPods-bevegelse korrigert for drift. Landskapet er en illustrasjon. Kartet plasserer opptaket, ikke et presist sporvalg. GPS-fart og svingfart fra en FIT-fil kan avvike.',
   'Lean now': 'Helning nå',
   'Lean into turn': 'Helning inn i svingen',
   'peak {deg}° this turn': 'topp {deg}° i denne svingen',
@@ -50307,7 +50408,7 @@ function localizeStaticChrome() {
   html('#roadUpsellStaticCta', 'Next ride: start <strong>Loam Capture</strong> on your phone (jersey pocket is fine) with AirPods in, ride as usual, then attach this bike\'s FIT to the session. Add your Apple Watch for heart rate and handlebar lean. Power stays from the meter; everything above is added from motion.');
   html('#formPictureLead', 'Use Lap differences to compare the same corner across laps in this recording. Most scrubbed highlights speed loss within one corner; it does not identify a mistake.');
   text('#formPictureLeadSki', 'Use Lap differences to compare the same turn across runs in this recording.');
-  text('#formPictureMore', 'The figure is a schematic driven by phone tilt. The pale needle marks peak tilt change; the head needle shows relative AirPods movement with drift removed. The map locates the recording, not a precise line through the terrain. GPS speed traces and corner speeds from a FIT file may differ.');
+  text('#formPictureMore', 'The figure and the trace below it follow phone tilt. The pale mark shows peak tilt. The helmet arrow shows relative AirPods movement with drift removed. The scenery is illustrative. The map locates the recording, not a precise line through the terrain. GPS speed traces and corner speeds from a FIT file may differ.');
   text('#backToCompareBtn', 'Back to comparison');
   title('#backToCompareBtn', 'Return to the cross-session comparison');
   selectLabel('#analysisView', 'View');
@@ -63539,22 +63640,23 @@ const JUMP_BIKE_LENGTH_M = 1.8;
 function jumpBikeSVG(classic = false, costume = false) {
   const knit = costume === 'winter';
   if (knit) costume = false;
-  const wheels = [-48, 48].map(x => `<circle cx="${x}" cy="-20" r="20" fill="#142024" stroke="#0a1013" stroke-width="5"/>
+  const wheels = [-48, 48].map(x => `<circle cx="${x}" cy="-20" r="20" fill="#142024" fill-opacity=".18" stroke="#0a1013" stroke-width="4"/>
     <circle cx="${x}" cy="-20" r="18" fill="none" stroke="#98aaa8" stroke-width="1.2"/>
-    <g data-jump-wheel="${x}" stroke="#617879" stroke-width=".8"><path d="M${x-17} -20 h34 M${x} -37 v34 M${x-12} -32 l24 24 M${x-12} -8 l24 -24"/></g>
+    <g data-jump-wheel="${x}" stroke="#19324a" stroke-width="1"><circle cx="${x}" cy="-20" r="19" stroke="#efb15f" stroke-width="2" fill="none" stroke-dasharray="9 111"/><path d="M${x-17} -20 h34 M${x} -37 v34 M${x-12} -32 l24 24 M${x-12} -8 l24 -24"/></g>
     <circle cx="${x}" cy="-20" r="3" fill="#c5d2ce"/>`).join('');
   return `<g stroke-linecap="round" stroke-linejoin="round">${wheels}
     <path data-jump-far-leg="" d="M-20 -67 L-2 -48 L-10 -25" fill="none" stroke="#243b4c" stroke-width="9"/>
     <path d="M-14 -27 L-10 -21 H-1" fill="none" stroke="#101c22" stroke-width="6"/>
-    <path d="M-48 -20 L-18 -53 L0 -22 Z M-18 -53 L30 -56 L0 -22 M48 -20 L28 -65 L38 -67" fill="none" stroke="#db9a56" stroke-width="4"/>
+    <path d="M-48 -20 L-18 -53 L0 -22 Z M-18 -53 L30 -56 L0 -22 M48 -20 L28 -65 L38 -67" fill="none" stroke="#f58133" stroke-width="4.5"/>
     <path d="M33 -52 L45 -25 M-17 -49 L2 -39" stroke="#d6e1d8" stroke-width="3"/>
     <path d="M-21 -52 L-23 -61 M-30 -61 H-14" stroke="#161e22" stroke-width="4"/>
     <circle cx="0" cy="-22" r="5" fill="#18282b" stroke="#cbd4cf" stroke-width="1.5"/>
     <path d="M0 -22 L10 -19 H16" fill="none" stroke="#cbd4cf" stroke-width="2"/>
-    <path data-jump-leg="" d="M-16 -67 L8 -47 L0 -27" fill="none" stroke="#477594" stroke-width="10"/>
-    <path d="M-3 -28 L0 -21 L11 -20" fill="none" stroke="#101c22" stroke-width="6"/>
+    <path data-jump-leg="" d="M-16 -67 L8 -47 L0 -27" fill="none" stroke="${classic ? '#293848' : '#3168a0'}" stroke-width="11"/>
+    <path d="M-3 -28 L0 -22 L11 -21" fill="none" stroke="#101c22" stroke-width="6"/>
     <g data-jump-body="">
-      <path d="M-21 -68 Q-27 -76 -17 -84 L2 -97 Q9 -96 14 -86 L-5 -65Z" fill="${costume ? '#1b1e24' : (classic ? '#cb7342' : '#26373e')}" stroke="${costume ? '#3a3f47' : '#728a8b'}" stroke-width="1.2"/>
+      <path d="M-21 -68 Q-27 -76 -17 -84 L2 -97 Q9 -96 14 -86 L-5 -65Z" fill="${costume ? '#1b1e24' : (classic ? '#ff8132' : '#203450')}" stroke="${costume ? '#3a3f47' : '#728a8b'}" stroke-width="1.2"/>
+      <path d="M-19 -83L-3 -95" stroke="#0c1b30" stroke-width="8"/><path d="M-17 -83l4-3" stroke="#ffb768" stroke-width="2"/>
       <path d="M-20 -82 L-26 -78 L-25 -67" fill="none" stroke="#101c22" stroke-width="7"/>
       <path d="M9 -92 L13 -99" stroke="${costume ? '#efe6d4' : '#c6a183'}" stroke-width="7"/>
       ${costume
@@ -69143,7 +69245,7 @@ const LOAM_VERSION = '1.5.0';
    literal in the render, because it was hardcoded to 'August 2026' and would have gone stale
    silently at the next release: a version bump and a date that disagree is worse than no date. */
 const LOAM_RELEASED = 'September 2026';
-const LOAM_BUILD = '5f5843a7e · 2026-12-15';
+const LOAM_BUILD = '3cbcb727a · 2026-12-16';
 const LOAM_WHATS_NEW = [
   { h: 'New', items: [
     /* 1.5 leads each section; what follows is earlier releases, kept because this sheet is the only
