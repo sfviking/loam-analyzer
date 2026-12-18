@@ -28881,6 +28881,8 @@ const LoamTraining = (function () {
       activeWeeks,
       activeRecentWeeks,
       currentWeek,
+      // Used only while scheduling. The coach receives the aggregate, never these activity keys.
+      currentActivities: partial ? inWindow.filter(s => s.day >= partial.weekStart) : [],
       recent,
       prior,
       trendPct,
@@ -29090,10 +29092,15 @@ const LoamTraining = (function () {
     const reachedAt = (h, l) => h >= targetH - eps && (longTarget == null || l >= longTarget - eps);
 
     /* How many weeks the configured ramp needs, recovery weeks included, on an unbounded horizon. */
+    const startsPartial = today.getDay() !== 1;
+    // A Monday return uses its first full week at the declared limit. A partial week
+    // already holds that limit and does not consume a full week of the cycle.
+    const holdFirst = returning && !startsPartial;
     let weeksNeeded = reachedAt(startH, longStart) ? 0 : null;
     {
       let h = startH, l = longStart;
       for (let i = 0; weeksNeeded == null && i < 4 * PLAN_MAX_WEEKS; i++) {
+        if (holdFirst && i === 0) continue;
         if ((i + 1 + (opts.cycleOffset || 0)) % PLAN_RECOVERY_EVERY === 0) continue;
         [h, l] = step(h, l);
         if (reachedAt(h, l)) weeksNeeded = i + 1;
@@ -29101,7 +29108,6 @@ const LoamTraining = (function () {
     }
 
     const taper = isEvent ? Math.min(PLAN_TAPER_WEEKS, weeksToGo) : 0;
-    const startsPartial = ((today.getDay() + 6) % 7) > 0; // Tuesday-Sunday: Monday is a full week.
     const taperStartIndex = weeksToGo - taper;
     /* A partly elapsed current week is useful context, not a full build opportunity. Weekly-hours
        goals include their deadline week; event goals reserve the event and taper weeks. */
@@ -29111,7 +29117,7 @@ const LoamTraining = (function () {
     const monday = planWeekStart(today);
     const lastIndex = Math.min(weeksToGo, PLAN_MAX_WEEKS - 1);
     const weeks = [];
-    let lastBuildH = startH, lastBuildL = longStart, peakH = startH, peakL = longStart;
+    let lastBuildH = Math.min(startH, targetH), lastBuildL = longStart, peakH = startH, peakL = longStart;
     let fullWeekN = opts.cycleOffset || 0;
     for (let i = 0; i <= lastIndex; i++) {
       const weekStart = planDayKey(planAddDays(monday, 7 * i));
@@ -29137,8 +29143,9 @@ const LoamTraining = (function () {
         long = longTarget != null ? lastBuildL * PLAN_RECOVERY_FRACTION : null;
       } else {
         const already = reachedAt(lastBuildH, lastBuildL);
-        [lastBuildH, lastBuildL] = step(lastBuildH, lastBuildL);
-        kind = already ? 'hold' : 'build';
+        const hold = already || (holdFirst && i === 0);
+        if (!holdFirst || i !== 0) [lastBuildH, lastBuildL] = step(lastBuildH, lastBuildL);
+        kind = hold ? 'hold' : 'build';
         hours = lastBuildH;
         long = longTarget != null ? lastBuildL : null;
         peakH = Math.max(peakH, hours);
@@ -29241,6 +29248,12 @@ const LoamTraining = (function () {
       family: planSportFamily(sport), durationS: Math.round(minutes * 60), distanceM, climbM: null, source: 'manual' } };
   }
 
+  function trainingWeekLimit(goal, week) {
+    if (goal.type === 'return' && week.n === 1) return goal.startingHours;
+    if (['maintain', 'reduce', 'consistency'].includes(goal.type)) return goal.hoursPerWeek;
+    return Infinity;
+  }
+
   function createTrainingProgram(goal, summary, availability, opts = {}) {
     const norm = normalizeGoal(goal), prefs = normalizeAvailability(availability);
     if (!norm.ok || !prefs.ok) return { ok: false, error: norm.error || prefs.error };
@@ -29256,6 +29269,7 @@ const LoamTraining = (function () {
     let limited = false;
     for (const w of plan.weeks) {
       if (w.kind === 'event') continue;
+      w.hours = Math.min(w.hours, trainingWeekLimit(norm.goal, w));
       const cap = Math.min(p.weeklyHours == null ? Infinity : p.weeklyHours,
         p.maxMinutes == null ? Infinity : p.maxMinutes * Math.min(w.sessions, p.days.length) / 60);
       if (w.hours > cap) limited = true;
@@ -29273,30 +29287,93 @@ const LoamTraining = (function () {
     const program = { schema: 1, id: previous ? previous.id : 'plan-' + today.getTime(), revision,
       created: planDayKey(today), anchor, initialPartial: previous ? previous.initialPartial : today.getDay() !== 1,
       reason: opts.reason || 'goal', goal: norm.goal, availability: p, plan, limited, sessions: [] };
-    for (const week of plan.weeks) program.sessions.push(...scheduleTrainingWeek(program, week, summary, planDayKey(today)));
+    const activities = (summary?.currentActivities || []).filter(a => planMatchesSport(a, norm.goal.sport));
+    const first = plan.weeks[0];
+    if (first && first.kind !== 'event' && previous && previous.goal.sport === norm.goal.sport) {
+      // A checked-off session may be longer than the new ceiling or on a now unavailable day.
+      // Keep the original row so a later recording can replace its minutes, or the user can undo it.
+      program.sessions = previous.sessions.filter(s => s.weekStart === first.weekStart && s.state === 'done'
+        && s.date <= program.created && s.kind !== 'event').map(s => ({ ...s, carried: true }));
+    }
+    const manual = program.sessions.length ? trainingProgramStatus(program, activities, program.created).sessions.filter(s => s.status === 'done') : [];
+    const taken = new Set([...activities.filter(a => a.durationS > 0 || a.distanceM > 0).map(a => a.day),
+      ...program.sessions.map(s => s.date)]);
+    for (const week of plan.weeks) {
+      if (week === first && week.kind !== 'event') {
+        if (summary?.currentActivities) {
+          week.completedHours = activities.reduce((sum, a) => sum + (a.durationS || 0), 0) / 3600;
+        }
+        week.completedHours += manual.reduce((sum, s) => sum + s.minutes, 0) / 60;
+        week.completedSessions += manual.length;
+        week.hoursRemaining = Math.max(0, week.hours - week.completedHours);
+        week.sessionsRemaining = week.hoursRemaining ? Math.max(0, week.sessions - week.completedSessions) : 0;
+      }
+      program.sessions.push(...scheduleTrainingWeek(program, week, program.created, taken));
+    }
+    program.plan = scheduledTrainingPlan(program);
     const valid = validateTrainingSessions(program, program.sessions);
     return valid.ok ? { ok: true, program } : valid;
   }
 
-  function scheduleTrainingWeek(program, week, summary, today, taken = new Set()) {
+  /* The ramp describes what would fit with unlimited availability. Use the saved dates for
+     the actual verdict, including the deadline week when only some weekdays are available. */
+  function scheduledTrainingPlan(program) {
+    const { plan, goal, availability, sessions } = program;
+    if (!plan.target) return plan;
+    const target = plan.target;
+    const minutes = h => Math.floor(h * 60 + 1e-6);
+    const event = goal.type === 'event';
+    const frequency = goal.sessionsPerWeek || 0;
+    const weeks = plan.weeks.filter(w => !['event','taper'].includes(w.kind)).map(w => {
+      const rows = sessions.filter(s => s.weekStart === w.weekStart && s.state !== 'skipped' && !s.carried);
+      return {
+        minutes: minutes(w.completedHours || 0) + rows.reduce((n,s) => n + s.minutes, 0),
+        count: (w.completedSessions || 0) + rows.length,
+        long: Math.max(0, ...rows.map(s => s.minutes)),
+        distance: Math.max(0, ...rows.map(s => s.distanceM || 0)),
+      };
+    });
+    const peak = Math.max(0, ...weeks.map(w => w.minutes));
+    const longest = Math.max(0, ...weeks.map(w => w.long));
+    const distance = Math.max(0, ...weeks.map(w => w.distance));
+    const reached = { hoursPerWeek: +(peak / 60).toFixed(2),
+      longH: target.longH == null ? null : +(longest / 60).toFixed(2),
+      longM: !event ? null : target.speedMps ? Math.round(longest * 60 * target.speedMps) : distance };
+    const wantsVolume = ['weekly-hours', 'return', 'event', 'maintain'].includes(goal.type);
+    const required = wantsVolume ? minutes(target.hoursPerWeek) : 0;
+    // Two half-week ceilings can each lose a fraction of a minute when converted to whole minutes.
+    const fits = weeks.some(w => w.count >= frequency && w.minutes + (w.count >= 2 ? 1 : 0) >= required
+      && (!event || (target.longH != null ? w.long >= minutes(target.longH) : w.distance >= target.longM)));
+    const capacity = Math.min((availability.weeklyHours ?? Infinity) * 60,
+      (availability.maxMinutes ?? Infinity) * availability.days.length);
+    const impossible = capacity < required || availability.days.length < frequency
+      || (event && target.longH != null && (availability.maxMinutes ?? Infinity) < minutes(target.longH));
+    // A distant goal may only have the first 26 weeks saved. An event already within
+    // the starting volume may also have nothing left except the taper and the event.
+    const limited = impossible || (!fits && !plan.truncated && (!event || weeks.length > 0));
+    const modelVerdict = plan.modelVerdict || plan.verdict;
+    return { ...plan, reached, modelVerdict, scheduleLimited: limited && modelVerdict !== 'short',
+      verdict: limited ? 'short' : modelVerdict };
+  }
+
+  function scheduleTrainingWeek(program, week, today, taken, completed = week) {
     const prefs = program.availability, goal = program.goal;
     const monday = new Date(week.weekStart + 'T12:00:00');
     const make = (date, minutes, kind, distanceM = null) => ({ id: program.id + ':' + program.revision + ':' + date,
       date, weekStart: week.weekStart, sport: goal.sport, minutes, distanceM, kind, effort: 'easy', state: 'planned', match: null });
     if (week.kind === 'event') return [make(goal.date, Math.floor((week.hours || 0) * 60), 'event', goal.distanceM)];
-    const current = week.weekStart === planWeekKey(today + 'T12:00:00');
-    const recorded = goal.sport ? summary.bySport[goal.sport] && summary.bySport[goal.sport].currentWeek : summary.currentWeek;
-    const done = current && recorded ? recorded.hours * 60 : 0;
-    let remaining = Math.max(0, Math.floor(week.hours * 60 + 1e-6) - Math.ceil(done));
+    const done = (completed.completedHours || 0) * 60;
+    let remaining = Math.max(0, Math.floor(week.hours * 60 + 1e-6) - Math.ceil(done - 1e-6));
     const candidates = prefs.days.map(d => ({ d, date: planDayKey(planAddDays(monday, d)) })).filter(d => d.date >= today && d.date <= goal.date && !taken.has(d.date));
     // Prefer the chosen long day, then spread the other sessions across the available days.
     candidates.sort((a, b) => (b.d === prefs.longDay) - (a.d === prefs.longDay) || a.d - b.d);
-    const count = Math.min(candidates.length, Math.max(0, (week.sessions || 0) - (current && recorded ? recorded.timedSessions : 0)));
+    const count = Math.min(candidates.length, Math.max(0, (week.sessions || 0) - (completed.completedSessions || 0)));
     const slots = candidates.slice(0, count);
     const out = [];
     const max = Math.min(prefs.maxMinutes || Infinity, week.longH != null ? Math.floor(week.longH * 60 + 1e-6) : Infinity);
     for (let i = 0; i < slots.length; i++) {
-      const minutes = Math.min(max, i === 0 ? remaining : Math.floor(remaining / (slots.length - i)));
+      const longFirst = i === 0 && goal.type !== 'consistency';
+      const minutes = Math.min(max, longFirst ? remaining : Math.floor(remaining / (slots.length - i)));
       const distance = i === 0 && week.longH == null ? week.longM : null;
       if (minutes < 1 && !(distance > 0)) continue;
       out.push(make(slots[i].date, minutes, i === 0 ? 'long' : 'easy', distance));
@@ -29314,6 +29391,11 @@ const LoamTraining = (function () {
       ids.add(s.id);
       if (!['planned', 'done', 'skipped'].includes(s.state) || !['easy', 'steady'].includes(s.effort)) return { ok: false, error: 'sessionState' };
       if (!Number.isInteger(s.minutes) || s.minutes < 0 || (s.minutes === 0 && !(s.distanceM > 0))) return { ok: false, error: 'sessionMinutes' };
+      if (s.carried) {
+        if (s.state !== 'done' || s.date > program.created || days.has(s.date)) return { ok: false, error: 'sessionState' };
+        days.add(s.date);
+        continue;
+      }
       if (s.distanceM != null && (!Number.isFinite(s.distanceM) || s.distanceM < 0 || s.distanceM > (w.longM || 0))) return { ok: false, error: 'sessionDistance' };
       if (s.state === 'skipped') continue;
       if (days.has(s.date)) return { ok: false, error: 'sessionDayUsed' };
@@ -29328,7 +29410,7 @@ const LoamTraining = (function () {
       }
     }
     for (const w of program.plan.weeks) {
-      const active = sessions.filter(s => s.weekStart === w.weekStart && s.state !== 'skipped');
+      const active = sessions.filter(s => s.weekStart === w.weekStart && s.state !== 'skipped' && !s.carried);
       if (active.reduce((n, s) => n + s.minutes, 0) > Math.ceil((w.hours || 0) * 60)
           || (w.sessions != null && active.length > w.sessions)) return { ok: false, error: 'weekCeiling' };
     }
@@ -29351,13 +29433,15 @@ const LoamTraining = (function () {
       return { ...s, status, activityKey: match ? match.key : null, actualMinutes: match ? (match.durationS || 0) / 60 : s.state === 'done' ? s.minutes : 0 };
     });
     const weeks = program.plan.weeks.map(w => {
+      // Honor the declared limit on older schedules without rewriting their saved dates.
+      const hours = w.hours == null ? null : Math.min(w.hours, trainingWeekLimit(program.goal, w));
       const rows = sessions.filter(s => s.weekStart === w.weekStart);
       const recorded = relevant.filter(a => planWeekKey(a.day + 'T12:00:00') === w.weekStart);
       const completedMinutes = recorded.reduce((n, a) => n + (a.durationS || 0) / 60, 0)
         + rows.filter(s => s.status === 'done').reduce((n, s) => n + s.minutes, 0);
-      const remainingMinutes = Math.max(0, Math.floor((w.hours || 0) * 60 + 1e-6) - Math.ceil(completedMinutes));
+      const remainingMinutes = Math.max(0, Math.floor((hours || 0) * 60 + 1e-6) - Math.ceil(completedMinutes - 1e-6));
       const pendingMinutes = rows.filter(s => s.status === 'planned').reduce((n, s) => n + s.minutes, 0);
-      return { ...w, completedMinutes, remainingMinutes, pendingMinutes,
+      return { ...w, hours, completedMinutes, remainingMinutes, pendingMinutes,
         needsReview: pendingMinutes > remainingMinutes,
         missed: rows.filter(s => s.status === 'missed').length, sessions: rows };
     });
@@ -29380,6 +29464,16 @@ const LoamTraining = (function () {
     if (s.match && !(activities || []).some(a => a.key === s.match && planMatchesSport(a, program.goal.sport)
         && planWeekKey(a.day + 'T12:00:00') === s.weekStart && a.day <= today)) return { ok: false, error: 'sessionMatch' };
     if (s.match && candidate.sessions.some(other => other.id !== id && other.match === s.match)) return { ok: false, error: 'sessionMatch' };
+    if (s.carried && s.state !== 'done') {
+      candidate.sessions = candidate.sessions.filter(row => row !== s);
+      const week = candidate.plan.weeks.find(w => w.weekStart === s.weekStart);
+      if (before.status === 'done') {
+        week.completedHours = Math.max(0, week.completedHours - s.minutes / 60);
+        week.completedSessions = Math.max(0, week.completedSessions - 1);
+        week.hoursRemaining = Math.max(0, week.hours - week.completedHours);
+        week.sessionsRemaining = Math.max(0, week.sessions - week.completedSessions);
+      }
+    }
     const valid = validateTrainingSessions(candidate, candidate.sessions);
     if (!valid.ok) return valid;
     const status = trainingProgramStatus(candidate, activities, today);
@@ -29389,6 +29483,7 @@ const LoamTraining = (function () {
     if (week.needsReview && week.pendingMinutes >= oldWeek.pendingMinutes && patch.state !== 'skipped' && patch.match == null) return { ok: false, error: 'weekRemaining' };
     candidate.revision++;
     candidate.reason = 'session';
+    candidate.plan = scheduledTrainingPlan(candidate);
     candidate.created = today;
     return { ok: true, program: candidate };
   }
@@ -29408,12 +29503,16 @@ const LoamTraining = (function () {
     const kept = candidate.sessions.filter(s => s.weekStart === week.weekStart && s.state !== 'skipped');
     week.hours = Math.max(week.hours, kept.reduce((n, s) => n + s.minutes, 0) / 60);
     if (week.longH != null) week.longH = Math.max(week.longH, ...kept.map(s => s.minutes / 60));
-    const completed = { hours: current.completedMinutes / 60, timedSessions: candidate.sessions.filter(s => s.weekStart === week.weekStart).length };
-    const summary = { currentWeek: completed, bySport: { [program.goal.sport]: { currentWeek: completed } } };
+    const recorded = (activities || []).filter(a => a.day >= week.weekStart && a.day <= today
+      && planMatchesSport(a, program.goal.sport) && (a.durationS > 0 || a.distanceM > 0));
+    const completed = { completedHours: current.completedMinutes / 60,
+      completedSessions: recorded.filter(a => a.durationS > 0).length + current.sessions.filter(s => s.status === 'done').length };
     candidate.revision++;
     // A day already holding a kept session is not a candidate, or the long day is re-picked the
     // evening its long session was done and validation refuses the repeat (sessionDayUsed).
-    candidate.sessions.push(...scheduleTrainingWeek(candidate, week, summary, today, new Set(kept.map(s => s.date))));
+    const taken = new Set([...kept.map(s => s.date), ...recorded.map(a => a.day)]);
+    candidate.sessions.push(...scheduleTrainingWeek(candidate, week, today, taken, completed));
+    candidate.plan = scheduledTrainingPlan(candidate);
     candidate.reason = 'repeat';
     candidate.created = today;
     const valid = validateTrainingSessions(candidate, candidate.sessions);
@@ -29424,7 +29523,8 @@ const LoamTraining = (function () {
     const clean = value => String(value).replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/[,;]/g, c => '\\' + c);
     const stamp = today.replace(/-/g, '') + 'T000000Z';
     const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Loam//Training plan//EN', 'CALSCALE:GREGORIAN'];
-    for (const s of trainingProgramStatus(program, activities, today).sessions.filter(s => s.status === 'planned')) {
+    const status = trainingProgramStatus(program, activities, today);
+    for (const s of status.weeks.filter(w => !w.needsReview).flatMap(w => w.sessions).filter(s => s.status === 'planned')) {
       const date = s.date.replace(/-/g, '');
       lines.push('BEGIN:VEVENT', 'UID:' + clean(s.id) + '@loam', 'DTSTAMP:' + stamp, 'SEQUENCE:' + program.revision,
         'DTSTART;VALUE=DATE:' + date, 'DTEND;VALUE=DATE:' + planDayKey(planAddDays(new Date(s.date + 'T12:00:00'), 1)).replace(/-/g, ''),
@@ -29456,6 +29556,7 @@ const LoamTraining = (function () {
     if (v === 'no-sport-history') return 'There is not enough recent training in the goal sport to build a plan. Ask the athlete to record at least two active weeks in that sport, including distance for an event goal, rather than borrowing a baseline from another sport.';
     if (v === 'on-track') return 'The goal matches the modeled volume. Follow the saved schedule; maintain and reduce goals may deliberately lower volume. This is not a fitness or safety assessment.';
     if (v === 'reachable') return 'The configured progression reaches the target before the taper; the scaffold shows the way.';
+    if (v === 'short' && plan.scheduleLimited) return 'The saved sessions do not fit the target by the deadline. Explain the available dates, time limits or session count and suggest reviewing the goal or availability.';
     if (v === 'short') return 'The configured progression does NOT reach the target by the date. Say so plainly, show where it does get to, and offer the honest options: move the date, lower the target, or accept arriving under-prepared. Never compress the ramp to make the date work.';
     return 'The goal could not be read.';
   }
@@ -29642,7 +29743,7 @@ Format your FIRST reply as compact markdown:
 For follow-up questions, answer briefly and conversationally. Explain proposed changes within the ceilings and direct the athlete to the app to make them. Always respond directly, with no preamble. Stay in scope: you only coach this athlete's training toward their goal. If asked for anything else (general knowledge, code, writing, or any other topic), say in one sentence that you only help with their training, and answer nothing further.`;
   }
 
-return { PLAN_HISTORY_WEEKS, PLAN_RECENT_WEEKS, PLAN_LONGEST_WEEKS, planDayKey, planWeekStart, planWeekKey, planAddDays, planEpochMs, planSportFamily, planDiscipline, planMatchesSport, planSessions, planWeeks, planHistory, PLAN_RAMP_MAX_PCT, PLAN_RECOVERY_EVERY, PLAN_RECOVERY_FRACTION, PLAN_TAPER_WEEKS, PLAN_TAPER_FIRST_FRACTION, PLAN_TAPER_LAST_FRACTION, PLAN_EVENT_LONG_FRACTION, PLAN_LONG_MAX_SHARE, PLAN_MAX_WEEKS, PLAN_MIN_ACTIVE_WEEKS, PLAN_MIN_START_HOURS, PLAN_MIN_SESSION_HOURS, PLAN_DEFAULT_SESSION_HOURS, PLAN_MIN_SESSIONS_PER_WEEK, PLAN_MAX_SESSIONS_PER_WEEK, PLAN_GOAL_TYPES, PLAN_GOAL_SPORTS, normalizeGoal, planWeeksToGo, buildPlan, normalizeAvailability, trainingDayValid, normalizeManualActivity, createTrainingProgram, validateTrainingSessions, trainingProgramStatus, editTrainingSession, repeatTrainingWeek, trainingCalendar, trainingDigest, trainingAnalyzePrompt, trainingChips, trainingInputPlaceholder, trainingCoachPrompt };
+return { PLAN_HISTORY_WEEKS, PLAN_RECENT_WEEKS, PLAN_LONGEST_WEEKS, planDayKey, planWeekStart, planWeekKey, planAddDays, planEpochMs, planSportFamily, planDiscipline, planMatchesSport, planSessions, planWeeks, planHistory, PLAN_RAMP_MAX_PCT, PLAN_RECOVERY_EVERY, PLAN_RECOVERY_FRACTION, PLAN_TAPER_WEEKS, PLAN_TAPER_FIRST_FRACTION, PLAN_TAPER_LAST_FRACTION, PLAN_EVENT_LONG_FRACTION, PLAN_LONG_MAX_SHARE, PLAN_MAX_WEEKS, PLAN_MIN_ACTIVE_WEEKS, PLAN_MIN_START_HOURS, PLAN_MIN_SESSION_HOURS, PLAN_DEFAULT_SESSION_HOURS, PLAN_MIN_SESSIONS_PER_WEEK, PLAN_MAX_SESSIONS_PER_WEEK, PLAN_GOAL_TYPES, PLAN_GOAL_SPORTS, normalizeGoal, planWeeksToGo, buildPlan, normalizeAvailability, trainingDayValid, normalizeManualActivity, createTrainingProgram, scheduledTrainingPlan, validateTrainingSessions, trainingProgramStatus, editTrainingSession, repeatTrainingWeek, trainingCalendar, trainingDigest, trainingAnalyzePrompt, trainingChips, trainingInputPlaceholder, trainingCoachPrompt };
 })();
 
 /* ===== Readiness vs results ================================================ *
@@ -34367,7 +34468,7 @@ function trainingPlanCompute(rides, raw, now) {
   const norm = raw ? LoamTraining.normalizeGoal(raw) : null;
   const goal = norm && norm.ok ? norm.goal : null;
   const active = goal && data && data.active && JSON.stringify(data.active.goal) === JSON.stringify(goal) ? data.active : null;
-  const plan = active ? active.plan : goal ? LoamTraining.buildPlan(goal, summary, { today: now }) : null;
+  const plan = active ? LoamTraining.scheduledTrainingPlan(active) : goal ? LoamTraining.buildPlan(goal, summary, { today: now }) : null;
   return { raw, goal, goalError: norm && !norm.ok ? norm.error : null, sessions, weeks, summary, plan, program: active, data, rides: rides || [] };
 }
 function trainingErrorText(error) {
@@ -34484,14 +34585,15 @@ function trainingGoalLine(goal) {
 function trainingVerdictHtml(st) {
   const p = st.plan, verdict = st.goal.date < st.summary.asOf ? 'past' : p.verdict;
   const names = { past: 'Goal date passed', 'no-history': 'More history needed', 'no-sport-history': 'More sport history needed',
-    'on-track': 'Matches modeled volume', reachable: 'Fits this progression model', short: 'Exceeds progression limits' };
+    'on-track': 'Matches modeled volume', reachable: 'Fits this progression model', short: p.scheduleLimited ? 'Goal exceeds the saved schedule' : 'Exceeds progression limits' };
   const cls = verdict === 'short' ? 'short' : ['reachable','on-track'].includes(verdict) ? 'ok' : 'dim';
   let text = '';
   if (p.verdict === 'no-history') text = loamT('Record or import at least two active weeks in the last eight, or choose Return after a break and enter your starting limit.');
   if (p.verdict === 'no-sport-history') text = loamT('This sport needs its own recent history. Other sports remain visible as context, but do not set its starting point.');
   if (p.start && p.target) text = loamT('Starting volume: {start} a week. Modeled target: {target}.', { start: planHoursText(p.start.hoursPerWeek * 3600), target: planHoursText(p.target.hoursPerWeek * 3600) });
-  if (p.verdict === 'short') text += ' ' + loamT('Move the date or lower the target. The schedule does not accelerate to fit the deadline.');
-  if (st.program && st.program.limited) text += ' ' + loamT('Availability limits the number or duration of sessions. Review whether this fits your goal.');
+  if (p.scheduleLimited) text += ' ' + loamT('Review your training days, time limits and goal date.');
+  else if (p.verdict === 'short') text += ' ' + loamT('Move the date or lower the target. The schedule does not accelerate to fit the deadline.');
+  if (!p.scheduleLimited && st.program && st.program.limited) text += ' ' + loamT('Availability limits the number or duration of sessions. Review whether this fits your goal.');
   const estimate = p.target && p.target.eventH != null ? loamT('Planning duration: {hours}, using {samples} sessions with distance and time. This is not a finish-time prediction.', { hours: planHoursText(p.target.eventH * 3600), samples: p.target.speedSamples }) : '';
   return `<div class="plan-verdict"><span class="plan-badge ${cls}">${loamT(names[verdict] || 'Check the goal.')}</span>${text}</div><p class="plan-note">${estimate}</p>${st.goal.climbM > 0 ? `<p class="plan-note">${loamT('Climbing is context only. Terrain preparation is not assessed by this volume model.')}</p>` : ''}${p.truncated ? `<p class="plan-note">${loamT('The goal is more than 26 weeks out; the first 26 are scaffolded.')}</p>` : ''}`;
 }
@@ -34525,7 +34627,7 @@ function trainingWeekHtml(st) {
   const nextHtml = `<div class="plan-next"><div class="plan-goal-l">${loamT('Next session')}</div>${next ? `<strong>${planDateText(next.date)} · ${trainingSessionText(next)}</strong>` : loamT('No upcoming session. Rest, review your week, or revise the plan.')}</div>`;
   const progress = current ? `<p>${loamT('{done} completed · {left} remaining · {limit} weekly ceiling', { done: planHoursText(current.completedMinutes * 60), left: planHoursText(current.remainingMinutes * 60), limit: planHoursText(current.hours * 3600) })}</p>
     <progress max="${Math.max(1, current.hours * 60)}" value="${Math.min(current.completedMinutes, current.hours * 60)}" aria-label="${loamT('Completed training')}"></progress>
-    ${current.needsReview ? `<p class="plan-err">${loamT('More work is scheduled than remains. Shorten or skip a session before continuing.')}</p>` : ''}
+    ${current.needsReview ? `<p class="plan-err">${loamT('More work is scheduled than remains. Shorten or skip a session before continuing.')} ${loamT('Calendar export skips this week until it fits.')}</p>` : ''}
     ${current.missed ? `<p class="plan-note">${loamT('Missed sessions stay missed. They are not added to your next workout.')}</p>` : ''}
     ${current.sessions.map(s => trainingSessionCard(s, st)).join('') || `<p>${loamT('No sessions scheduled this week.')}</p>`}` : `<p>${loamT('This saved schedule has ended. Revise the plan to continue.')}</p>`;
   const hc = window.LOAM_HEALTH_CONTEXT && window.LOAM_HEALTH_CONTEXT.current;
@@ -45571,6 +45673,8 @@ const LOAM_NB = {
   'More sport history needed': 'Mer historikk i idretten er nødvendig',
   'Matches modeled volume': 'Tilsvarer volumet i modellen',
   'Fits this progression model': 'Passer innenfor denne progresjonsmodellen',
+  'Goal exceeds the saved schedule': 'Målet krever mer enn den lagrede planen gir',
+  'Review your training days, time limits and goal date.': 'Sjekk treningsdagene, tidsgrensene og måldatoen.',
   'Exceeds progression limits': 'Overstiger progresjonsgrensene',
   'Record or import at least two active weeks in the last eight, or choose Return after a break and enter your starting limit.': 'Registrer eller importer minst to aktive uker av de siste åtte, eller velg Tilbake etter en pause og oppgi grensen ved oppstart.',
   'This sport needs its own recent history. Other sports remain visible as context, but do not set its starting point.': 'Denne idretten trenger egen nyere historikk. Andre idretter vises som bakgrunn, men bestemmer ikke utgangspunktet.',
@@ -45604,6 +45708,7 @@ const LOAM_NB = {
   'No upcoming session. Rest, review your week, or revise the plan.': 'Ingen kommende økt. Hvil, se over uken eller revider planen.',
   '{done} completed · {left} remaining · {limit} weekly ceiling': '{done} fullført · {left} gjenstår · ukegrense {limit}',
   'Completed training': 'Fullført trening',
+  'Calendar export skips this week until it fits.': 'Kalendereksporten hopper over denne uken til øktene får plass.',
   'More work is scheduled than remains. Shorten or skip a session before continuing.': 'Det er planlagt mer trening enn tiden som gjenstår. Kort ned eller hopp over en økt før du fortsetter.',
   'Missed sessions stay missed. They are not added to your next workout.': 'Uteblitte økter forblir uteblitt. De legges ikke til neste økt.',
   'No sessions scheduled this week.': 'Ingen økter er planlagt denne uken.',
@@ -69365,7 +69470,7 @@ const LOAM_VERSION = '1.5.0';
    literal in the render, because it was hardcoded to 'August 2026' and would have gone stale
    silently at the next release: a version bump and a date that disagree is worse than no date. */
 const LOAM_RELEASED = 'September 2026';
-const LOAM_BUILD = '1f9f75d38 · 2026-12-17';
+const LOAM_BUILD = '1c858fa6c · 2026-12-17';
 const LOAM_WHATS_NEW = [
   { h: 'New', items: [
     /* 1.5 leads each section; what follows is earlier releases, kept because this sheet is the only
