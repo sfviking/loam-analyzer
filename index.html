@@ -29439,8 +29439,10 @@ const LoamTraining = (function () {
       const recorded = relevant.filter(a => planWeekKey(a.day + 'T12:00:00') === w.weekStart);
       const completedMinutes = recorded.reduce((n, a) => n + (a.durationS || 0) / 60, 0)
         + rows.filter(s => s.status === 'done').reduce((n, s) => n + s.minutes, 0);
-      const remainingMinutes = Math.max(0, Math.floor((hours || 0) * 60 + 1e-6) - Math.ceil(completedMinutes - 1e-6));
       const pendingMinutes = rows.filter(s => s.status === 'planned').reduce((n, s) => n + s.minutes, 0);
+      // An event week's hours are the event itself, so a tune-up session does not use any of them up.
+      const remainingMinutes = w.kind === 'event' ? pendingMinutes
+        : Math.max(0, Math.floor((hours || 0) * 60 + 1e-6) - Math.ceil(completedMinutes - 1e-6));
       return { ...w, hours, completedMinutes, remainingMinutes, pendingMinutes,
         needsReview: pendingMinutes > remainingMinutes,
         missed: rows.filter(s => s.status === 'missed').length, sessions: rows };
@@ -29478,9 +29480,9 @@ const LoamTraining = (function () {
     if (!valid.ok) return valid;
     const status = trainingProgramStatus(candidate, activities, today);
     const week = status.weeks.find(w => w.weekStart === s.weekStart);
-    // Skipping or shortening must remain possible after actual activity has exceeded a ceiling.
+    // Skipping, shortening or recording work already done must remain possible past a ceiling.
     const oldWeek = trainingProgramStatus(program, activities, today).weeks.find(w => w.weekStart === s.weekStart);
-    if (week.needsReview && week.pendingMinutes >= oldWeek.pendingMinutes && patch.state !== 'skipped' && patch.match == null) return { ok: false, error: 'weekRemaining' };
+    if (week.needsReview && week.pendingMinutes >= oldWeek.pendingMinutes && !['skipped', 'done'].includes(patch.state) && patch.match == null) return { ok: false, error: 'weekRemaining' };
     candidate.revision++;
     candidate.reason = 'session';
     candidate.plan = scheduledTrainingPlan(candidate);
@@ -69470,7 +69472,7 @@ const LOAM_VERSION = '1.5.0';
    literal in the render, because it was hardcoded to 'August 2026' and would have gone stale
    silently at the next release: a version bump and a date that disagree is worse than no date. */
 const LOAM_RELEASED = 'September 2026';
-const LOAM_BUILD = '1c858fa6c · 2026-12-17';
+const LOAM_BUILD = '09759df33 · 2026-12-19';
 const LOAM_WHATS_NEW = [
   { h: 'New', items: [
     /* 1.5 leads each section; what follows is earlier releases, kept because this sheet is the only
