@@ -2448,7 +2448,7 @@
   .error .err-action.primary:hover { filter: brightness(1.06); color: var(--on-accent); }
   .error .err-detail { margin-top: 12px; }
   .error .err-detail summary { cursor: pointer; color: var(--text-muted); font-size: 12px; }
-  .error .err-detail pre { margin: 8px 0 0; white-space: pre-wrap; font-size: 11px; color: var(--text-muted); }
+  .error .err-detail pre { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; color: var(--text-muted); }
   .hidden { display: none !important; }
   /* AI Coach panel */
   .coach-panel { padding: 16px; }
@@ -9730,7 +9730,21 @@ function runMetrics(run, D) {
   let airtime = 0; for (const j of jumps) if (j.hang != null) airtime += j.hang;
   let drop = null;
   const baro = (D.sensors.baro || []).filter(r => r.t >= tStart && r.t <= tEnd && r.relativeAltitude != null);
-  if (baro.length > 1) { const a = baro.map(r => r.relativeAltitude); drop = Math.max(...a) - Math.min(...a); }
+  /* The largest fall from an earlier high to a LATER low, and the same upward. The plain range
+     (highest minus lowest) called a climb a drop: a tapped or imported segment that only went up
+     read "−1,156 ft" and counted toward the ride's "Descended". */
+  let rise = null;
+  if (baro.length > 1) {
+    let hi = baro[0].relativeAltitude, lo = hi;
+    drop = 0; rise = 0;
+    for (const r of baro) {
+      const a = r.relativeAltitude;
+      if (a > hi) hi = a;
+      if (a < lo) lo = a;
+      if (hi - a > drop) drop = hi - a;
+      if (a - lo > rise) rise = a - lo;
+    }
+  }
   /* Minus whatever the athlete PAUSED inside the run. A pause is a hole in the recording, so the run
      window closes straight over it and a lap ridden with a two-minute stop in it read two minutes
      slower than the same lap ridden through -- against its own siblings in the runs table, against
@@ -9743,7 +9757,7 @@ function runMetrics(run, D) {
     avgSpeed: speeds.length ? speeds.reduce((a, b) => a + b, 0) / speeds.length : 0,
     nTurns: turns.length, medianRadius: radii.length ? median(radii) : null,
     rightTurns: turns.filter(T => T.direction === 'R').length, leftTurns: turns.filter(T => T.direction === 'L').length,
-    nJumps: jumps.length, airtime, drop,
+    nJumps: jumps.length, airtime, drop, rise,
   };
 }
 
@@ -12138,7 +12152,7 @@ async function renderSegPast(r, D) {
         + (tiedBest ? ` <span title="${tieTitle}">= ${loamT('tied')}</span>` : '')
         + `</span><span class="t">${fmtDuration(m.duration)}</span>`
         + (isBest ? `<span class="d best">${loamT('best')}</span>`
-          : `<span class="d">+${(m.duration - read.best.duration).toFixed(1)}s</span>`)
+          : `<span class="d">+${loamNum(m.duration - read.best.duration, 1)}s</span>`)
         + `</div>`;
     }).join('');
     const more = read.n - shown.length;
@@ -15567,7 +15581,7 @@ function formRenderScrubChips(D, subset, labelSuffix) {
     .sort((a, b) => b.mph - a.mph);
   if (!scrubRanked.length) { picksEl.classList.add('hidden'); picksEl.innerHTML = ''; return; }
   const chips = scrubRanked.slice(0, 6).map(o =>
-    `<button type="button" class="scrub-chip" data-turn="${o.T.n}" title="Turn ${o.T.n} ${o.T.direction}: scrubbed ${scrubFmt(o.mph)} of speed between entry and apex/exit">`
+    `<button type="button" class="scrub-chip" data-turn="${o.T.n}" title="${escapeHtml(loamT('Turn {n} {side}: scrubbed {v} of speed between entry and apex/exit', { n: o.T.n, side: loamT(o.T.direction), v: scrubFmt(o.mph) }))}">`
     + `T${o.T.n} ${loamT(o.T.direction)}<span class="sc-amt">-${scrubFmt(o.mph)}</span></button>`).join('');
   picksEl.innerHTML = `<span class="scrub-label">${escapeHtml(loamT('MOST SCRUBBED'))}${labelSuffix ? ' · ' + escapeHtml(labelSuffix) : ''}</span>${chips}`;
   picksEl.classList.remove('hidden');
@@ -16874,7 +16888,7 @@ function formDrawTurn(F, svg, t, sign, lean, head, phase, clock, side, SC, AV, s
   label(n.side, '°'+loamT(side));
   label(n.phase, loamT('phase:'+phase).replace(/^phase:/, '').toUpperCase());
   n.phase.setAttribute('fill', phase==='cornering' ? '#95efc6' : phase==='exit' ? SC.lean : '#c4ddf4');
-  label(n.clock, (clock>=0?'+':'') + clock.toFixed(1)+'s');
+  label(n.clock, (clock>=0?'+':'') + loamNum(clock, 1)+'s');
   const dx = 328*F.tau/F.dur;
   n.played.setAttribute('width', dx);
   n.cursor.setAttribute('transform', `translate(${16+dx} 0)`);
@@ -16928,7 +16942,7 @@ function formFrame() {
 
   /* ---- Metric strip ---- */
   const speedNow = formRecordedSpeed(S, tNow);
-  const speedCard = speedNow == null ? '' : `<div class="form-metric"><div class="fm-label">${loamT('Speed')}</div><div class="fm-value">${U.speedNum(speedNow).toFixed(1)}<span class="fm-unit">${U.speedUnit()}</span></div><div class="fm-sub">${loamT('at this point')}</div></div>`;
+  const speedCard = speedNow == null ? '' : `<div class="form-metric"><div class="fm-label">${loamT('Speed')}</div><div class="fm-value">${loamNum(U.speedNum(speedNow), 1)}<span class="fm-unit">${U.speedUnit()}</span></div><div class="fm-sub">${loamT('at this point')}</div></div>`;
   const leanCard = `<div class="form-metric"><div class="fm-label">${loamT(seg ? 'Phone tilt change' : 'Phone lean change')}</div><div class="fm-value">${Math.abs(lean).toFixed(0)}<span class="fm-unit">° ${loamT(sideLetter)}</span></div><div class="fm-sub">${loamT(S.sequence ? 'peak {deg}° this sequence' : seg ? 'peak {deg}° this segment' : 'peak {deg}° this turn', { deg: Math.abs(S.peakLean).toFixed(0) })}</div></div>`;
   let cards = speedCard + leanCard;
   let ghostCornerTile = '';   /* built in the segment branch, appended last so it never reflows its neighbors */
@@ -16943,7 +16957,7 @@ function formFrame() {
       const gr = gazeRead(S.gazeLead, loamT);
       if (gr) {
         cards += `<div class="form-metric"><div class="fm-label">${loamT('Looked through')}<span class="form-badge">${escapeHtml(loamT('EXPERIMENTAL'))}</span></div>`
-          + `<div class="fm-value ${gr.tone === 'early' ? 'into' : (gr.tone === 'late' ? 'late' : '')}">${escapeHtml(gr.value)}</div>`
+          + `<div class="fm-value ${gr.tone === 'early' ? 'into' : (gr.tone === 'late' ? 'late' : '')}">${escapeHtml(S.gazeLead.leadS == null ? gr.value : gr.value.replace(/\d+\.\d/, v => loamNum(v, 1)))}</div>`
           + `<div class="fm-sub">${escapeHtml(gr.sub)}</div></div>`;
       }
     }
@@ -16977,7 +16991,7 @@ function formFrame() {
       const gapS = tauRun - ghostTimeAtDist(G.gTrack, atMe.dist);
       const behind = gapS >= 0.05, ahead = gapS <= -0.05;
       const gapVal = (behind || ahead)
-        ? `${gapS >= 0 ? '+' : '-'}${Math.abs(gapS).toFixed(1)}<span class="fm-unit">s</span>`
+        ? `${gapS >= 0 ? '+' : '-'}${loamNum(Math.abs(gapS), 1)}<span class="fm-unit">s</span>`
         : senseT('even', 'ghost');
       cards += `<div class="form-metric"><div class="fm-label">${loamT('Vs best lap')}</div>`
         + `<div class="fm-value ${ahead ? 'into' : (behind ? 'late' : '')}">${gapVal}</div>`
@@ -30499,11 +30513,11 @@ function renderMinimalSummary(sensors, span, positioned) {
   const metric = loamUnits() === 'metric';
 
   const distStr = metric
-    ? (dist >= 1000 ? (dist / 1000).toFixed(2) + ' km' : Math.round(dist) + ' m')
-    : (dist >= 1609.34 ? (dist / 1609.34).toFixed(2) + ' mi' : Math.round(dist * 3.28084) + ' ft');
+    ? (dist >= 1000 ? loamNum(dist / 1000, 2) + ' km' : Math.round(dist) + ' m')
+    : (dist >= 1609.34 ? loamNum(dist / 1609.34, 2) + ' mi' : Math.round(dist * 3.28084) + ' ft');
   const speedStr = metric
-    ? (speed * 3.6).toFixed(1) + ' km/h'
-    : (speed * 2.23694).toFixed(1) + ' mph';
+    ? loamNum(speed * 3.6, 1) + ' km/h'
+    : loamNum(speed * 2.23694, 1) + ' mph';
 
   const note = document.getElementById('miniSummaryNote');
   if (note) note.textContent = loamT('We could not find a sustained moving stretch, but here is what was captured.');
@@ -33591,7 +33605,7 @@ function renderCrossRide({ perRide, clusters, title = 'Cross-ride descent compar
        lap tied, which is exactly the two-tables disagreement folding removes. */
     const gapToPr = m => m === pr
       ? `<span style="color:var(--moss); font-weight:600;">PR</span>`
-      : `<span style="color:var(--text-muted);">+${(m.duration - pr.duration).toFixed(1)}s</span>`;
+      : `<span style="color:var(--text-muted);">+${loamNum(m.duration - pr.duration, 1)}s</span>`;
     /* The table's lap names wear the same hue as their line, so they follow the theme the same way. */
     const chartTheme = loamChartTheme();
     const cmpInk = c => chartTheme[c] || c;
@@ -33894,7 +33908,7 @@ function lapCompareFigure({ ref, refGrid, laps, paint, sectors, pace }) {
       type: 'bar', xaxis: 'x', yaxis: 'y3', hoverinfo: 'none', showlegend: false, name: '',
       x: bars.map((b) => X((b.d0 + b.d1) / 2)), width: bars.map((b) => X(b.d1 - b.d0) * 0.94),
       y: bars.map((b) => b.dGap), marker: { color: bars.map((b) => shade(b.dGap)) },
-      text: bars.map((b) => `${b.dGap > 0 ? '+' : ''}${b.dGap.toFixed(1)}s`),
+      text: bars.map((b) => `${b.dGap > 0 ? '+' : ''}${loamNum(b.dGap, 1)}s`),
       textposition: 'outside', cliponaxis: false, textfont: { size: 11, color: '#334155' },
     });
   }
@@ -36013,12 +36027,12 @@ function liftSignatureSVG(D) {
            outline, so the tallest column is not read as the heaviest set lifted. */
         const h = r1(Math.max(3, BAR_MAX * kg / maxKg));
         chart += `<rect class="lc-miss" x="${bx}" y="${r1(base - h)}" width="${bw}" height="${h}" rx="5" fill="#b3d494" fill-opacity="0.08" stroke="#7d9b66" stroke-dasharray="4 3"/>`;
-        chart += text(cx, r1(base - h - 8), kgToDisp(kg), loadSize, DIM, 'middle', ' font-weight="600"');
+        chart += text(cx, r1(base - h - 8), loamShort(kgToDisp(kg)), loadSize, DIM, 'middle', ' font-weight="600"');
       } else if (hasWeight) {
         const h = r1(Math.max(3, BAR_MAX * kg / maxKg));
         if (isTop) chart += `<ellipse cx="${cx}" cy="${base - h / 2}" rx="${r1(Math.max(bw * 1.4, 40))}" ry="${r1(h / 2 + 34)}" fill="url(#lcTopHalo)"/>`;
         chart += `<rect class="lc-bar" x="${bx}" y="${r1(base - h)}" width="${bw}" height="${h}" rx="5" fill="url(#${isTop ? 'lcTop' : 'lcBar'})"${isTop ? ' filter="url(#lcGlow)"' : ''}/>`;
-        chart += text(cx, r1(base - h - 8), kgToDisp(kg), isTop ? r1(loadSize + 2) : loadSize, isTop ? AMBER : INK, 'middle', ` font-weight="${isTop ? 800 : 600}"`);
+        chart += text(cx, r1(base - h - 8), loamShort(kgToDisp(kg)), isTop ? r1(loadSize + 2) : loadSize, isTop ? AMBER : INK, 'middle', ` font-weight="${isTop ? 800 : 600}"`);
       } else {
         /* A set with no load typed: it happened, so it keeps its place in the row, but it gets no
            height it never had. */
@@ -36047,9 +36061,9 @@ function liftSignatureSVG(D) {
     }
   }
 
-  const headlinePlain = top ? `${kgToDisp(top.kg)} ${unit} × ${top.set.reps}` : `${sum.nSets} ${loamT('sets')} · ${sum.nReps} ${loamT('reps')}`;
+  const headlinePlain = top ? `${loamShort(kgToDisp(top.kg))} ${unit} × ${top.set.reps}` : `${sum.nSets} ${loamT('sets')} · ${sum.nReps} ${loamT('reps')}`;
   const headline = top
-    ? `<text x="${PAD}" y="176" fill="${INK}" font-size="64" font-weight="800" letter-spacing="-2" font-family="${DISP}">${escapeHtml(String(kgToDisp(top.kg)))}<tspan font-size="32" font-weight="600" fill="${DIM}" letter-spacing="0"> ${escapeHtml(unit)}</tspan><tspan fill="${AMBER}"> × ${escapeHtml(String(top.set.reps))}</tspan></text>`
+    ? `<text x="${PAD}" y="176" fill="${INK}" font-size="64" font-weight="800" letter-spacing="-2" font-family="${DISP}">${escapeHtml(String(loamShort(kgToDisp(top.kg))))}<tspan font-size="32" font-weight="600" fill="${DIM}" letter-spacing="0"> ${escapeHtml(unit)}</tspan><tspan fill="${AMBER}"> × ${escapeHtml(String(top.set.reps))}</tspan></text>`
     : text(PAD, 172, headlinePlain, 44, INK, 'start', ' font-weight="800" letter-spacing="-1"');
   /* "Heaviest logged set" would be false beside a heavier column with no counted rep. */
   const subHead = top && maxKg > top.kg ? loamT('Heaviest set with a counted rep') : loamT('Heaviest logged set');
@@ -36062,7 +36076,7 @@ function liftSignatureSVG(D) {
     badge = `<rect x="${PAD}" y="222" width="${pw}" height="26" rx="13" fill="${AMBER}"/>`
       + text(PAD + pw / 2, 240, pill, 13, '#1b1407', 'middle', ' font-weight="700" letter-spacing="1.5"', MONO);
     /* Sized to the room the pill leaves: the Norwegian runs a third longer than the English. */
-    const was = loamT('previous logged best {v}', { v: `${kgToDisp(best.prevKg)} ${unit}` });
+    const was = loamT('previous logged best {v}', { v: `${loamShort(kgToDisp(best.prevKg))} ${unit}` });
     const room = W - PAD - (PAD + pw + 12);
     badge += text(PAD + pw + 12, 240, was, r1(Math.max(11, Math.min(14, room / (was.length * 0.53)))), DIM);
   }
@@ -36304,7 +36318,7 @@ function liftHistorySection(history) {
     return `<tr>
       <td>${when(p.start)}</td>
       <td><span class="lift-history-value">${p.nSets}</span><span class="lift-history-label" aria-hidden="true">${loamT(p.nSets === 1 ? 'set' : 'sets')}</span></td>
-      <td><span class="lift-history-label" aria-hidden="true">${loamT('top set')}</span><span class="lift-history-value">${kgToDisp(p.topLoadKg)} ${u} &times; ${p.topLoadReps}</span></td>
+      <td><span class="lift-history-label" aria-hidden="true">${loamT('top set')}</span><span class="lift-history-value">${loamShort(kgToDisp(p.topLoadKg))} ${u} &times; ${p.topLoadReps}</span></td>
       <td><span class="lift-history-label" aria-hidden="true">${loamT('work')}</span><span class="lift-history-value">${fmtVol(p.volumeKg)}</span></td>
       <td class="${vsRef == null ? '' : cls(vsRef)}"><span class="lift-history-label" aria-hidden="true">${loamT('vs your median')}</span><span class="lift-history-value">${vsRef == null ? '&mdash;'
         : loamSigned(vsRef, loamNum(Math.abs(vsRef), 1) + '%')}</span></td>
@@ -38132,7 +38146,7 @@ function swingCamSVG(sw, u, ghosts) {
   /* The plumb line runs through the head at address, so a head that stays put through impact is seen
      to, and the ground shadow sits under the stance. */
   const midStance = (SC_G.FOOT_TRAIL.x + SC_G.FOOT_LEAD.x) / 2;
-  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Animated golf swing, schematic body with the measured club angle">
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${escapeHtml(loamT('Animated golf swing, schematic body with the measured club angle'))}">
     <line x1="0" y1="${groundY}" x2="${W}" y2="${groundY}" stroke="var(--border)" stroke-width="1"/>
     <line x1="${SC_G.HEAD.x.toFixed(1)}" y1="${groundY}" x2="${SC_G.HEAD.x.toFixed(1)}" y2="30" stroke="var(--sc-plumb)" stroke-width="1" stroke-dasharray="2 6"/>
     <ellipse cx="${midStance}" cy="${groundY}" rx="46" ry="5" fill="var(--moss)" opacity="0.06"/>
@@ -38464,9 +38478,9 @@ function renderSwingCamFacts() {
   set('scHead', loamT('swing {n} of {total}', { n: sw.index, total: st.total }) + (sw.club ? ' · ' + loamT(sw.club) : ''));
   set('scTimeBack', sw.backswingS != null ? loamNum(sw.backswingS, 2) + ' s' : '—');
   set('scTimeDown', sw.downswingS != null ? loamNum(sw.downswingS, 2) + ' s' : '—');
-  set('scWristPeak', Number.isFinite(sw.peakOmega) ? sw.peakOmega.toFixed(1) + ' rad/s' : '—');
+  set('scWristPeak', Number.isFinite(sw.peakOmega) ? loamNum(sw.peakOmega, 1) + ' rad/s' : '—');
   set('scTimeTop', top != null ? top + '°' : '—');
-  set('scTempoV', sw.tempoRatio != null ? sw.tempoRatio.toFixed(2) : '—');
+  set('scTempoV', sw.tempoRatio != null ? loamNum(sw.tempoRatio, 2) : '—');
   set('scTempoL', sw.index === st.ref
     ? loamT('swing {n} · your reference · ±0.3 noise', { n: sw.index })
     : loamT('swing {n} · ±0.3 noise', { n: sw.index }));
@@ -39039,7 +39053,7 @@ function golfTempoRhythm(D, s) {
     </div>
     <div class="hero">
       <div>
-        <div class="hv" id="scTempoV">${sel && sel.tempoRatio != null ? sel.tempoRatio.toFixed(2) : '—'}</div>
+        <div class="hv" id="scTempoV">${sel && sel.tempoRatio != null ? loamNum(sel.tempoRatio, 2) : '—'}</div>
         <div class="hl" id="scTempoL">${loamT('swing {n} · ±0.3 noise', { n: sel ? sel.index : '—' })}</div>
       </div>
       <div class="gr-beats">
@@ -41072,7 +41086,7 @@ function renderTreadmill(D) {
     walking && brisk ? tile(Math.round(brisk.moderateMin) + ' min', loamT('Brisk minutes'),
       loamT('{v} min at {vig}+ spm · {mod}+ spm counts', { v: Math.round(brisk.vigorousMin), vig: brisk.thresholds.vigorousSpm, mod: brisk.thresholds.moderateSpm })) : '',
     s.hrAvg != null ? tile(`${s.hrAvg} / ${s.hrMax}`, loamT('heart rate avg / max')) : '',
-    s.oscMedian != null ? tile(s.oscMedian.toFixed(1) + ' cm', loamT('Oscillation'), loamT('from your AirPods')) : '',
+    s.oscMedian != null ? tile(loamNum(s.oscMedian, 1) + ' cm', loamT('Oscillation'), loamT('from your AirPods')) : '',
   ].filter(Boolean).join('');
   const lead = walking
     ? loamT('<strong>No GPS in this recording, so it is read as an indoor walk</strong> &mdash; a treadmill, an indoor track, or a walk with Location off. What is here is how you moved: cadence, steps and, when a watch was worn, heart rate. <strong>Distance, pace, stride length, splits and the map need a GPS track</strong>, so they are left out rather than shown as zero.')
@@ -43622,20 +43636,20 @@ function renderAllRunning(D) {
   if (D.running.mount === 'hand') {
     show('runMountNotice');
     /* "on your next walk": this notice serves the walk too, and its markup says "run". */
-    { const nn = document.getElementById('runMountNextNoun'); if (nn) nn.textContent = sportNoun(D.sport); }
+    { const nn = document.getElementById('runMountNextNoun'); if (nn) nn.textContent = sportNounT(D.sport); }
     /* A hand-carried phone is precisely the case the wrist series exists for, so when it was
        preferred this notice must not go on implying the cadence beside it came from the phone it is
        warning about. */
     const note = document.getElementById('runMountCadenceNote');
-    if (note) note.textContent = D.running.cadSource === 'wrist'
+    if (note) note.textContent = loamT(D.running.cadSource === 'wrist'
       ? 'Cadence came from your watch instead, so hand motion did not touch it, and pace is reliable'
       : D.running.cadSource === 'head'
       ? 'Cadence came from your AirPods instead, so hand motion did not touch it, and pace is reliable'
-      : 'Cadence and pace are reliable';
+      : 'Cadence and pace are reliable');
     const oscNote = document.getElementById('runMountOscNote');
-    if (oscNote) oscNote.textContent = D.running.oscSource === 'head'
+    if (oscNote) oscNote.textContent = loamT(D.running.oscSource === 'head'
       ? 'vertical oscillation came from your AirPods, so hand motion did not touch it either'
-      : 'vertical oscillation may be inflated by hand motion (treat it as an upper bound)';
+      : 'vertical oscillation may be inflated by hand motion (treat it as an upper bound)');
   }
   if (D.comparison && D.comparison.dtw) renderDescentComparison(D);
   else hide('runCompareSection');
@@ -45042,7 +45056,7 @@ function renderDescentComparison(D) {
   if (footSport) {
     tbody.innerHTML =
       row('Window start', first.startT, second.startT, v => `${Math.round(v)}s`, null) +
-      row('Duration', first.duration, second.duration, v => `${v.toFixed(1)}s`, 'lower') +
+      row('Duration', first.duration, second.duration, v => `${loamNum(v, 1)}s`, 'lower') +
       row('Distance', first.distance, second.distance, v => U.dist(v), 'higher') +
       /* SPEEDS formatted as pace, so the faster descent is the HIGHER value here even though its pace
          reads lower. 'lower' colored the slower descent green. */
@@ -45052,7 +45066,7 @@ function renderDescentComparison(D) {
   } else {
     tbody.innerHTML =
       row('Window start', first.startT, second.startT, v => `${Math.round(v)}s`, null) +
-      row('Duration', first.duration, second.duration, v => `${v.toFixed(1)}s`, 'lower') +
+      row('Duration', first.duration, second.duration, v => `${loamNum(v, 1)}s`, 'lower') +
       row('Distance', first.distance, second.distance, v => U.dist(v), 'higher') +
       row('Avg speed', first.avgSpeed, second.avgSpeed, v => U.speed(v), 'higher') +
       row('Max speed', first.maxSpeed, second.maxSpeed, v => U.speed(v), 'higher') +
@@ -45202,6 +45216,8 @@ function loamNum(v, digits) {
     });
   } catch (e) { return n.toFixed(digits); }
 }
+/* loamNum for a value already rounded to a tenth, without a trailing ",0". */
+function loamShort(v) { return loamNum(v, Number.isInteger(+v) ? 0 : 1); }
 function setLoamUnits(u) { try { localStorage.setItem('loam_units', u); } catch (e) { /* private mode / quota; the toggle still applies for this page */ } }
 /* Chart smoothing for the noisy running metrics (cadence, vertical oscillation, pace). A centered
    rolling median suppresses the spikes that a stop or a low-confidence window throws off, so the shape
@@ -48582,6 +48598,38 @@ const LOAM_NB = {
   'Apex': 'Apex',
   'Exit': 'Ut',
   'Phone in hand detected.': 'Telefonen ser ut til å ha vært i hånden.',
+  'Cadence came from your watch instead, so hand motion did not touch it, and pace is reliable':
+    'Kadensen kom fra klokken i stedet, så håndbevegelsen påvirket den ikke, og tempoet er pålitelig',
+  'Cadence came from your AirPods instead, so hand motion did not touch it, and pace is reliable':
+    'Kadensen kom fra AirPods i stedet, så håndbevegelsen påvirket den ikke, og tempoet er pålitelig',
+  'vertical oscillation came from your AirPods, so hand motion did not touch it either':
+    'vertikal svingning kom fra AirPods, så håndbevegelsen påvirket den heller ikke',
+  'vertical oscillation may be inflated by hand motion (treat it as an upper bound)':
+    'vertikal svingning kan være for høy på grunn av håndbevegelsen (se på den som en øvre grense)',
+  '. For cleanest form metrics, switch to a hip pack or armband on your next':
+    '. For best mulige tall på løpeteknikk, bruk hoftebelte eller armbånd på neste',
+  'Your phone seems to have moved about {deg}° partway through the {noun}, around {t}.':
+    'Telefonen ser ut til å ha flyttet seg omtrent {deg}° underveis i {noun}, rundt {t}.',
+  'Your phone also seems to have moved about {deg}° partway through the {noun}, around {t}.':
+    'Telefonen ser også ut til å ha flyttet seg omtrent {deg}° underveis i {noun}, rundt {t}.',
+  'Lean angles and turn sides on one side of that point are measured against a body frame that fits the other side, so trust the two stretches separately rather than the {noun} as a whole. Which stretch is the good one depends on when the phone was calibrated, and the recording cannot tell you that.':
+    'Krengningsvinkler og svingsider på den ene siden av det punktet måles mot en kroppsramme som passer den andre siden, så stol på de to strekningene hver for seg heller enn på {noun} som helhet. Hvilken strekning som er den gode, avhenger av når telefonen ble kalibrert, og det kan ikke opptaket fortelle deg.',
+  'This recording\'s phone motion is ~{hz} Hz, but this sport\'s analysis assumes 100 Hz, so time-based metrics are scaled wrong (turn durations and heading change especially). Record at 100 Hz: Loam Capture does for every sport except walking, which needs only 25; in Sensor Logger set the sampling frequency to 100 Hz.':
+    'Telefonbevegelsen i dette opptaket er på ~{hz} Hz, men analysen av denne idretten forutsetter 100 Hz, så tidsbaserte tall blir feil skalert (særlig svingvarighet og retningsendring). Ta opp på 100 Hz: Loam Capture gjør det for alle idretter unntatt gåing, som bare trenger 25; i Sensor Logger setter du samplingsfrekvensen til 100 Hz.',
+  'This recording\'s phone motion is ~{hz} Hz. Cadence is measured in sliding 10-second windows that need at least 20 Hz to run at all, so cadence and the vertical oscillation derived from it are missing or unreliable here. Distance, pace and heart rate are unaffected.':
+    'Telefonbevegelsen i dette opptaket er på ~{hz} Hz. Kadens måles i glidende vinduer på 10 sekunder som trenger minst 20 Hz, så kadensen og den vertikale svingningen som beregnes fra den, mangler eller er upålitelige her. Distanse, tempo og puls er ikke berørt.',
+  'left turn':
+    'venstresving',
+  'right turn':
+    'høyresving',
+  'entry {a} · apex {b} · exit {c} {unit} · kept = slowest of apex/exit over entry ({p}%)':
+    'inn {a} · apex {b} · ut {c} {unit} · beholdt = laveste av apex/ut delt på inn ({p} %)',
+  'Turn {n} {side}: scrubbed {v} of speed between entry and apex/exit':
+    'Sving {n} {side}: skrubbet {v} fart mellom inngang og apex/utgang',
+  'Order of the corner ledger':
+    'Rekkefølge i svingoversikten',
+  'Median-smooths the lap overlay so two laps can be compared; raw 1 Hz GPS speed is too noisy to read':
+    'Glatter rundene med median så to runder kan sammenlignes; rå GPS-fart på 1 Hz er for urolig til å lese',
   'Arm-swing energy at half cadence dominates the horizontal accel.':
     'Energien fra armsvingen på halv kadens dominerer den horisontale akselerasjonen.',
   'Cadence and pace are reliable': 'Kadens og tempo er pålitelige',
@@ -52411,7 +52459,7 @@ function renderRunStats(s, detection, mount, ped, sport, segments, brisk) {
   const oscHead = s.oscSource === 'head';
   const oscHand = mount === 'hand' && !oscHead;
   const oscVal = s.oscMedian == null ? '—'
-    : `<span class="value"${oscHand ? ' style="color:var(--text-muted);"' : ''}>~${s.oscMedian.toFixed(1)}<span class="unit">cm</span></span>`;
+    : `<span class="value"${oscHand ? ' style="color:var(--text-muted);"' : ''}>~${loamNum(s.oscMedian, 1)}<span class="unit">cm</span></span>`;
   /* The tile always said "moving time" while showing the whole active window, stops included. It now
      shows moving time and names the stop beside it, but only once the stop is worth a word: every run
      has a few seconds of GPS settling, and "12s stopped" is noise, not information. */
@@ -55983,7 +56031,7 @@ function renderRunParams(D) {
     <span>sport <strong>${sport.toUpperCase()}</strong> ${det.confidence ? `(${(det.confidence*100).toFixed(0)}% conf)` : ''}</span>
     <span>phone mount <strong>${mountStr}</strong></span>
     <span>cadence <strong>${r.cadMedian ? r.cadMedian.toFixed(0)+' SPM' : '—'}</strong>${sport === 'walking' ? ' (step rate)' : ''}</span>
-    <span>osc <strong${oscHand ? ' style="color:var(--text-muted);"' : ''}>${r.oscMedian ? (oscHand ? '~' : '')+r.oscMedian.toFixed(1)+' cm' : '—'}</strong>${oscHand ? ' (upper bound)' : r.oscSource === 'head' ? ' (AirPods)' : ''}</span>
+    <span>osc <strong${oscHand ? ' style="color:var(--text-muted);"' : ''}>${r.oscMedian ? (oscHand ? '~' : '')+loamNum(r.oscMedian, 1)+' cm' : '—'}</strong>${oscHand ? ' (upper bound)' : r.oscSource === 'head' ? ' (AirPods)' : ''}</span>
     ${gaitStr}
     <span style="margin-left:auto">${det.reasons ? det.reasons.slice(0,2).join(' · ') : ''}</span>
   `;
@@ -56600,7 +56648,7 @@ function mtbHighlights(D, exclude = null) {
     cands.push(loamT(la.weaker_side === 'left'
       ? 'Measured median lean is <strong>{gap}&deg; lower</strong> in left turns ({weak}&deg; vs {strong}&deg; right). Different corners can explain this gap.'
       : 'Measured median lean is <strong>{gap}&deg; lower</strong> in right turns ({weak}&deg; vs {strong}&deg; left). Different corners can explain this gap.',
-      { gap: la.gap_deg, weak: weakV, strong: strongV }));
+      { gap: loamShort(la.gap_deg), weak: loamShort(weakV), strong: loamShort(strongV) }));
   }
   if (mech && mech.braking && mech.braking.worst.length) {
     const w = mech.braking.worst[0];
@@ -59731,7 +59779,11 @@ function renderSampleRateNotice(D) {
   const warn = imuRateWarning(D && D.imuRateHz, D && D.sport);
   if (!warn) { sec.classList.add('hidden'); return; }
   const body = document.getElementById('sampleRateNoticeBody');
-  if (body) body.textContent = ' ' + warn;
+  if (body) {
+    /* imuRateWarning writes the measured rate into its sentence; the copy table keys on {hz}. */
+    const hz = Math.round(D.imuRateHz);
+    body.textContent = ' ' + loamT(warn.replace(`~${hz} Hz`, '~{hz} Hz'), { hz });
+  }
   sec.classList.remove('hidden');
 }
 
@@ -60190,15 +60242,15 @@ function calibTryButton(strategy, label, sub) {
    the mismatch says the calibration does not match the ride, this says the ride does not match
    ITSELF. Descriptive only -- it names when and how far, never why, and never which half is right,
    because the recording does not know. */
-function mountShiftSentence(D) {
+function mountShiftSentence(D, alone = false) {
   const ms = D && D.calibWin && D.calibWin.mountShift;
   if (!ms || !isFinite(ms.deg)) return '';
-  const noun = lexNoun(sportLex(displaySport(D)));
-  return ` Your phone also seems to have moved about ${Math.round(ms.deg)}° partway through the ${noun},`
-    + ` around ${fmtClock(ms.t)}. Lean angles and turn sides on one side of that point are measured`
-    + ` against a body frame that fits the other side, so trust the two stretches separately rather`
-    + ` than the ${noun} as a whole. Which stretch is the good one depends on when the phone was`
-    + ` calibrated, and the recording cannot tell you that.`;
+  const vars = { deg: Math.round(ms.deg), t: fmtClock(ms.t),
+                 noun: lexNounT(sportLex(displaySport(D)), { definite: true }) };
+  return ' ' + loamT(alone
+    ? 'Your phone seems to have moved about {deg}° partway through the {noun}, around {t}.'
+    : 'Your phone also seems to have moved about {deg}° partway through the {noun}, around {t}.', vars)
+    + ' ' + loamT('Lean angles and turn sides on one side of that point are measured against a body frame that fits the other side, so trust the two stretches separately rather than the {noun} as a whole. Which stretch is the good one depends on when the phone was calibrated, and the recording cannot tell you that.', vars);
 }
 
 function renderCalibNotice(D) {
@@ -60279,7 +60331,7 @@ function renderCalibNotice(D) {
   if (!mismatched) {
     if (calibNoticeHidden()) { sec.classList.add('hidden'); return; }
     const only = document.getElementById('mtbCalibNoticeBody');
-    if (only) only.textContent = shift.replace(' Your phone also seems', ' Your phone seems');
+    if (only) only.textContent = mountShiftSentence(D, true);
     /* This branch has no reasoning to fold, and the heading above it has just said the finding is a
        mount SHIFT rather than a calibration mismatch. A fold left behind by a previous ride would sit
        under that heading explaining a sideways twist this ride does not have -- the exact thing the
@@ -61578,11 +61630,18 @@ function mtbPageModel(D) {
   }).filter(b => b.n >= 2);
   const jm = fitJumps.length ? jumpStatsModel(D) : null;
   const landings = jumpsAll.map(j => j.landingG).filter(Number.isFinite);
-  const hero = active.length
-    ? { sec: active.reduce((a, r) => a + (r.metrics.duration || 0), 0), n: active.length,
-        dist: active.reduce((a, r) => a + (r.metrics.distance || 0), 0),
-        drop: active.reduce((a, r) => a + (r.metrics.drop || 0), 0) }
+  /* Imported segments are an overlay: they overlap each other and include climbs, so summing them is
+     not this ride's descending. The headline keeps the ride's own runs. */
+  const own = mode === 'strava' ? segmentRuns(D, 'auto') : null;
+  const heroMode = own ? own.mode : mode;
+  const heroRuns = own ? own.runs.filter(r => !runIsSkipped(r, skipWins)) : active;
+  const hero = heroRuns.length
+    ? { sec: heroRuns.reduce((a, r) => a + (r.metrics.duration || 0), 0), n: heroRuns.length,
+        dist: heroRuns.reduce((a, r) => a + (r.metrics.distance || 0), 0),
+        drop: heroRuns.reduce((a, r) => a + (r.metrics.drop || 0), 0) }
     : null;
+  /* The ride's descents whatever the runs list is showing: laps, tapped and imported runs climb too. */
+  const descents = mode === 'descents' ? runs : segmentRuns(D, 'descents').runs;
   /* Heart rate at the top of each run (the 20 s before the drop-in) and the rest before it: the time
      since the climb that ended last, read off the grade segments. */
   const upSegs = (D.gradeSegments || []).filter(g => g.dir === 'up');
@@ -61601,7 +61660,7 @@ function mtbPageModel(D) {
     if (inDown.length >= 20) pedalPct = mpPct(inDown.filter(r => r.cad >= 25).length, inDown.length);
   }
   return {
-    ride, s, sport, mode, runs, active, turns, turnsAll, sidesBad, scrubbedN, judgedN, worstScrub,
+    ride, s, sport, mode, heroMode, descents, runs, active, turns, turnsAll, sidesBad, scrubbedN, judgedN, worstScrub,
     keptPct: judgedN ? Math.round((judgedN - scrubbedN) / judgedN * 100) : null,
     hero, hr, hrAvg: hr.length ? Math.round(mpMean(hr.map(x => x.bpm))) : null,
     hrMax: hr.length ? Math.max(...hr.map(x => x.bpm)) : null,
@@ -61713,7 +61772,7 @@ function mpJumpBarsSVG(M) {
   const scale = (baseY - top) / (Math.ceil(maxHang / 0.4) * 0.4);
   const gridVals = [];
   for (let v = 0.4; v <= maxHang + 0.39; v += 0.4) gridVals.push(+v.toFixed(1));
-  const grid = gridVals.map(v => `<line x1="${left}" y1="${(baseY - v * scale).toFixed(1)}" x2="${W - right}" y2="${(baseY - v * scale).toFixed(1)}" style="stroke:var(--chart-grid)"></line><text x="${left - 6}" y="${(baseY - v * scale + 4).toFixed(1)}" text-anchor="end" style="fill:var(--text-muted)">${v.toFixed(1)} s</text>`).join('');
+  const grid = gridVals.map(v => `<line x1="${left}" y1="${(baseY - v * scale).toFixed(1)}" x2="${W - right}" y2="${(baseY - v * scale).toFixed(1)}" style="stroke:var(--chart-grid)"></line><text x="${left - 6}" y="${(baseY - v * scale + 4).toFixed(1)}" text-anchor="end" style="fill:var(--text-muted)">${loamNum(v, 1)} s</text>`).join('');
   const runOf = (j) => M.runs.find(r => j.t_phone >= r.tStart && j.t_phone <= r.tEnd);
   let best = -1;
   J.forEach((j, i) => { if (best < 0 || j.hang > J[best].hang) best = i; });
@@ -61723,7 +61782,7 @@ function mpJumpBarsSVG(M) {
     const c = r && r.color ? r.color : 'var(--text-muted)';
     const rad = Math.min(4, bar / 2);
     const title = loamT('Jump {i} · {hang} s hang{where}{dist}{land}', {
-      i: i + 1, hang: j.hang.toFixed(2),
+      i: i + 1, hang: loamNum(j.hang, 2),
       where: r ? ' · ' + r.label : '',
       dist: j.dist != null ? ' · ' + U.small(j.dist) : '',
       land: j.landingG != null ? ' · ' + loamT('landed {g} g', { g: loamNum(j.landingG, 1) }) : '',
@@ -61915,17 +61974,22 @@ function mpHeroTime(sec) {
   const total = Math.round(sec), h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60);
   return `<span class="mp-hm">${mpUnit(h, 'h')}</span> <span class="mp-hm">${mpUnit(String(m).padStart(2, '0'), 'm')}</span>`;
 }
+/* A run's height change, in the direction it mostly went; nothing when it rounds to nothing. */
+function mpElevText(m) {
+  const up = (m.rise || 0) > (m.drop || 0), v = U.elev(up ? m.rise : m.drop);
+  return m.drop == null || /^0 /.test(v) ? '' : ' · ' + (up ? '+' : '−') + v;
+}
 function mpHeadlineHTML(D, M) {
   const s = M.s;
-  const heroLabel = M.mode === 'laps' ? loamT('Time on laps') : M.mode === 'marks' ? loamT('Time in marked runs')
-    : M.mode === 'intervals' ? loamT('Time in reps') : loamT('Time descending');
-  const nounOf = (n) => M.mode === 'laps' ? loamT(n === 1 ? '{n} lap' : '{n} laps', { n })
-    : M.mode === 'marks' || M.mode === 'intervals' ? loamT(n === 1 ? '{n} run' : '{n} runs', { n })
+  const heroLabel = M.heroMode === 'laps' ? loamT('Time on laps') : M.heroMode === 'marks' ? loamT('Time in marked runs')
+    : M.heroMode === 'intervals' ? loamT('Time in reps') : loamT('Time descending');
+  const nounOf = (n) => M.heroMode === 'laps' ? loamT(n === 1 ? '{n} lap' : '{n} laps', { n })
+    : M.heroMode === 'marks' || M.heroMode === 'intervals' ? loamT(n === 1 ? '{n} run' : '{n} runs', { n })
     : loamT(n === 1 ? '{n} descent' : '{n} descents', { n });
   /* A sum of descent time is not comparable ride to ride, so a ride of descents leads with its
      vertical instead; mtbPageEnrichTags swaps in a named trail's time against its best when the
      library has one. Laps, marks and reps keep their clock. */
-  const vert = M.mode !== 'laps' && M.mode !== 'marks' && M.mode !== 'intervals' && M.hero && M.hero.drop > 0;
+  const vert = M.heroMode !== 'laps' && M.heroMode !== 'marks' && M.heroMode !== 'intervals' && M.hero && M.hero.drop > 0;
   const more = (t) => `<span class="analysis-detailed-only"> · ${escapeHtml(t)}</span>`;
   const hero = M.hero
     ? `<div class="mp-hero" id="mpHero"><div class="mp-hero-label">${escapeHtml(vert ? loamT('Descended') : heroLabel)}</div><div class="mp-hero-value">${vert ? mpSplitUnit(U.elev(M.hero.drop)) : mpHeroTime(M.hero.sec)}</div>
@@ -61988,7 +62052,7 @@ function mpRunCardHTML(r, M) {
       <div class="mp-run-time"><span class="mp-run-clock">${mpTime(m.duration)}</span><span class="mp-run-delta" id="mpDelta${r.i}"></span></div>
       ${mpSparkSVG(r.speed, r.color)}
       <div class="mp-run-stats">
-        <span><strong>${U.dist(m.distance)}</strong>${m.drop != null ? ' · −' + U.elev(m.drop) : ''}</span>
+        <span><strong>${U.dist(m.distance)}</strong>${mpElevText(m)}</span>
         <span><strong>${U.speed(m.avgSpeed)}</strong> ${escapeHtml(loamT('avg'))}</span>
         <span><strong>${m.nTurns}</strong> ${escapeHtml(loamT('turns'))}${escapeHtml(sides)}</span>
         <span><strong>${U.speed(m.maxSpeed)}</strong> ${escapeHtml(loamT('max'))}</span>
@@ -62100,8 +62164,8 @@ function mpHeartHTML(M) {
 }
 function mpHeadTiming(lead) {
   if (lead == null) return '—';
-  const s = Math.abs(lead).toFixed(1);
-  if (s === '0.0') return loamT('together');
+  if (Math.abs(lead).toFixed(1) === '0.0') return loamT('together');
+  const s = loamNum(Math.abs(lead), 1);
   return loamT(lead > 0 ? '{s} s before' : '{s} s after', { s });
 }
 function mpHeadHTML(M) {
@@ -62133,14 +62197,14 @@ function mpMotorHTML(M) {
       escapeHtml(loamT('{used} % used', { used: M.battery.usedPct })) + (M.battery.perHourPct != null ? ' · ' + escapeHtml(loamT('{rate} %/h', { rate: M.battery.perHourPct.toFixed(0) })) : '')));
     const km = M.s.distance / 1000;
     if (km > 1 && M.battery.usedPct >= 5) {
-      const whPerKm = M.motorWh / km;
+      const whPerUnit = M.motorWh / (U.metric() ? km : M.s.distance / 1609.34);
       const leftM = M.s.distance * (M.battery.endPct / M.battery.usedPct);
-      tiles.push(mpTile(escapeHtml(loamT('Motor energy')), mpUnit(whPerKm.toFixed(0), U.metric() ? 'Wh/km' : 'Wh/mi'),
+      tiles.push(mpTile(escapeHtml(loamT('Motor energy')), mpUnit(whPerUnit.toFixed(0), U.metric() ? 'Wh/km' : 'Wh/mi'),
         escapeHtml(loamT('about {dist} left at this pace', { dist: U.dist(leftM) }))));
     }
   }
   const stats = cadPowerStats(M.bikeRows.length ? M.bikeRows : null);
-  const downRows = M.bikeRows.filter(r => r.motorPower != null && (M.ride && (M.runs.some(x => r.t_phone >= x.tStart && r.t_phone <= x.tEnd))));
+  const downRows = M.bikeRows.filter(r => r.motorPower != null && (M.ride && (M.descents.some(x => r.t_phone >= x.tStart && r.t_phone <= x.tEnd))));
   if (downRows.length >= 20) tiles.push(mpTile(escapeHtml(loamT('Motor on the descents')), mpUnit(Math.round(mpMean(downRows.map(r => r.motorPower))), 'W'), escapeHtml(loamT('average while descending'))));
   /* Assist mode share by moving sample, labelled as this bike labels them (Levo: 1 Eco, 2 Trail,
      3 Turbo). A FIT's OFF value is unknown and is not guessed; the live link's 0 is Off. */
@@ -62301,7 +62365,7 @@ function mpSelectRun(host, D, M, i) {
   }
   const m = r.metrics || {};
   panel.innerHTML = `<div class="mp-card-head"><h3 class="mp-h3"><span class="mp-dot" style="background:${r.color || 'var(--text-muted)'}"></span>${escapeHtml(r.label)}</h3><button type="button" class="mp-link" id="mpSelReset">${escapeHtml(loamT('Show full ride'))}</button></div>
-    <div><div class="mp-tile-label">${escapeHtml(loamT('Time'))}</div><div class="mp-big">${mpTime(m.duration)}</div><div class="mp-muted">${U.dist(m.distance)}${m.drop != null ? ' · −' + U.elev(m.drop) : ''}</div></div>
+    <div><div class="mp-tile-label">${escapeHtml(loamT('Time'))}</div><div class="mp-big">${mpTime(m.duration)}</div><div class="mp-muted">${U.dist(m.distance)}${mpElevText(m)}</div></div>
     <div class="mp-grid2 mp-sel-facts">
       <div><div class="mp-tile-label">${escapeHtml(loamT('Speed'))}</div><div class="mp-strong">${U.speed(m.avgSpeed)} ${escapeHtml(loamT('avg'))} · ${U.speed(m.maxSpeed)} ${escapeHtml(loamT('max'))}</div></div>
       <div><div class="mp-tile-label">${escapeHtml(loamT('Corners'))}</div><div class="mp-strong">${m.nTurns}${M.sidesBad || !m.nTurns ? '' : ` · ${m.leftTurns}L/${m.rightTurns}R`}${r.judged ? ` · ${escapeHtml(loamT('{n} scrubbed', { n: r.scrubbed }))}` : ''}</div></div>
@@ -65246,7 +65310,7 @@ function cornerArcGlyph(dir, radius) {
   const k = Math.max(9, Math.min(24, r * 3));
   const sweep = dir === 'L' ? 0 : 1;
   const x0 = dir === 'L' ? 28 : 12, x1 = dir === 'L' ? 12 : 28;
-  return `<svg class="arcbox" viewBox="0 0 40 36" aria-label="${dir === 'L' ? 'left' : 'right'} turn">` +
+  return `<svg class="arcbox" viewBox="0 0 40 36" aria-label="${escapeHtml(loamT(dir === 'L' ? 'left turn' : 'right turn'))}">` +
     `<path d="M ${x0} 32 A ${k} ${k} 0 0 ${sweep} ${x1} 6" fill="none" stroke="${color}" stroke-width="2.8" stroke-linecap="round"/>` +
     `<circle cx="${x1}" cy="6" r="2.4" fill="${color}"/></svg>`;
 }
@@ -65262,7 +65326,9 @@ function ledgerKept(T) {
   return { keptPct, apex: T.vPeak != null ? T.vPeak : T.vExit, cls: keptPct >= 85 ? 'hi' : keptPct < 65 ? 'lo' : '' };
 }
 function ledgerKeptBar(T, keptPct, unit) {
-  return `<div class="keptbar" title="entry ${loamNum(U.speedNum(T.vEntry), 1)} · apex ${T.vPeak != null ? loamNum(U.speedNum(T.vPeak), 1) : '—'} · exit ${T.vExit != null ? loamNum(U.speedNum(T.vExit), 1) : '—'} ${unit} · kept = slowest of apex/exit over entry (${keptPct}%)">
+  return `<div class="keptbar" title="${escapeHtml(loamT('entry {a} · apex {b} · exit {c} {unit} · kept = slowest of apex/exit over entry ({p}%)', {
+    a: loamNum(U.speedNum(T.vEntry), 1), b: T.vPeak != null ? loamNum(U.speedNum(T.vPeak), 1) : '—',
+    c: T.vExit != null ? loamNum(U.speedNum(T.vExit), 1) : '—', unit, p: keptPct }))}">
         <div class="kept" style="width:${keptPct}%;"></div>
         <div class="bled" style="width:${100 - keptPct}%;"></div>
       </div>`;
@@ -70504,7 +70570,7 @@ const LOAM_VERSION = '1.5.0';
    literal in the render, because it was hardcoded to 'August 2026' and would have gone stale
    silently at the next release: a version bump and a date that disagree is worse than no date. */
 const LOAM_RELEASED = 'September 2026';
-const LOAM_BUILD = '572014523 · 2026-12-22';
+const LOAM_BUILD = 'b050fc663 · 2026-12-23';
 const LOAM_WHATS_NEW = [
   { h: 'New', items: [
     /* 1.5 leads each section; what follows is earlier releases, kept because this sheet is the only
