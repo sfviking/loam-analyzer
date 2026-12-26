@@ -2748,6 +2748,8 @@
 }
 
   #skiNamesSection .panel { padding: 16px; }
+  #skiNamesSection .trail-auto { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+  #trailNamesAuto { width: 20px; height: 20px; flex: none; margin: 0; accent-color: var(--accent); }
   #skiNamesSection p { font-size: 14px; line-height: 1.5; margin: 0 0 14px; }
   #skiNamesSection table { width: 100%; }
   #skiNamesSection button, #skiGpsNames button { min-height: 44px; padding: 8px 12px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
@@ -4063,6 +4065,24 @@ function loamSeasonRequested(search, host) {
   .mp-bar-fill { height:100%; border-radius:4px; }
   .mp-bar-val { width:52px; font-size:12px; font-weight:600; color:var(--text); flex:none; text-align:right; font-variant-numeric:tabular-nums; }
   .mp-head .mp-bar-val { width:86px; }
+  .mp-history-result { display:grid; gap:10px; min-width:0; }
+  .mp-history-result:empty, .mp-history-compare[hidden] { display:none; }
+  .mp-history-compare { justify-content:center; }
+  .mp-table.mp-history { min-width:0; font-size:13px; }
+  .mp-history th, .mp-history td { padding:7px 4px; letter-spacing:0; text-transform:none; }
+  .mp-history .mp-bar { margin-top:4px; height:5px; }
+  .mp-history .mp-bar-fill { background:var(--text-dim); }
+  .mp-history tbody tr:first-child .mp-bar-fill { background:var(--moss); }
+  .mp-history tbody tr:first-child > * { color:var(--moss); font-weight:700; }
+  .mp-pace { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+  .mp-pace > div { display:flex; flex-direction:column; gap:4px; }
+  .mp-pace .mp-bar { flex:none; height:7px; }
+  .mp-pace .mp-bar-fill { background:var(--moss); }
+  #mpPaceClimb { font:inherit; min-height:44px; max-width:100%; padding:4px 8px; }
+  .mp-efforts { display:grid; grid-template-columns:repeat(auto-fit,minmax(74px,1fr)); gap:8px; }
+  .mp-efforts > div { display:grid; gap:3px; border-top:2px solid var(--moss); padding-top:8px; }
+  .mp-efforts .mp-big { font-size:clamp(20px,5vw,28px); }
+  .mp-efforts .mp-big, .mp-climbs .mp-rider-watts { color:var(--moss); font-weight:700; }
   /* motor */
   .mp-modes { display:flex; flex-direction:column; gap:8px; }
   .mp-plot { min-height:220px; }
@@ -4638,7 +4658,7 @@ function loamSeasonRequested(search, host) {
       </summary>
       <div class="panel" style="overflow-x:auto;">
         <table id="cadPowerClimbsTable">
-          <thead><tr><th>#</th><th>Time</th><th>Dist</th><th>Gain</th><th>Grade</th><th>Cadence</th><th>Assist</th><th>Lugging</th></tr></thead>
+          <thead><tr><th>#</th><th>Your avg</th><th>Time</th><th>Dist</th><th>Gain</th><th>Grade</th><th>Cadence</th><th>Assist</th><th>Lugging</th></tr></thead>
           <tbody></tbody>
         </table>
       </div>
@@ -10087,6 +10107,7 @@ function tagLapGate(autoTag) {
 }
 
 function renderRunsPanel(D) {
+  if (_runsD && _runsD !== D) routeMapStates.get(_runsD)?.autoTrailDownload?.abort();
   _runsD = D; _runsMode = 'auto';
   const sec = document.getElementById('runsSection');
   if (sec) delete sec.dataset.runsPicked;
@@ -10109,7 +10130,7 @@ function renderRunsPanel(D) {
   // that the bike dashboard has since moved, taking the reader's section with it.
   const names = document.getElementById('skiNamesSection');
   if (sec && names) sec.insertAdjacentElement('afterend', names);
-  renderMapNames(D);
+  renderMapNames(D, true);
   drawRuns();
   refreshDescentTags(D);
 }
@@ -10657,6 +10678,10 @@ const ROUTE_MAP_CACHE_KEY = 'loam_ski_catalog_v1';
 function routeMapCacheKey(profile) { return profile === 'ski' ? ROUTE_MAP_CACHE_KEY : `loam_trail_tiles_${profile}_v1`; }
 
 let mapNamesRetryAfter = 0;
+const TRAIL_NAMES_AUTO_KEY = 'loam_trail_names_auto';
+function autoTrailNamesEnabled() {
+  try { return localStorage.getItem(TRAIL_NAMES_AUTO_KEY) === '1'; } catch (_) { return false; }
+}
 
 // Custom-scheme pages go through native code, which identifies Loam with its own user-agent.
 function trailTileRoot() { return location.protocol === 'loam:' ? 'loam://app/trail-tiles/' : LoamTrailTiles.TRAIL_TILE_ROOT; }
@@ -10725,9 +10750,7 @@ function runTitle(D, r) {
   return skiMapTitle(D, r, 'piste') || own;
 }
 
-/* `auto` is the lookup a ski session starts by itself. Its failure stays silent and starts no
-   cooldown: an offline open on the mountain should not greet the skier with an error nobody asked
-   for, and the button that remains gives the real error when tapped. */
+/* Automatic failures leave the manual button available without an error or cooldown. */
 async function lookupMapNames(D, auto = false) {
   const state = routeMapState(D);
   const area = state.profile === 'ski' ? LoamRouteMap.routeMapQuery(state.bounds, 'ski') : state.tiles;
@@ -10735,6 +10758,7 @@ async function lookupMapNames(D, auto = false) {
   state.pending = true; state.error = false;
   renderMapNames(D);
   const controller = new AbortController();
+  if (auto && state.tiles) state.autoTrailDownload = controller;
   // Up to 120 trail squares, four at a time; the ski catalogue is a manifest and a few regional files.
   const timeout = setTimeout(() => controller.abort(), state.profile === 'ski' ? 25000 : 45000);
   try {
@@ -10764,7 +10788,7 @@ async function lookupMapNames(D, auto = false) {
         : error.name === 'AbortError' ? 'timeout' : error.message === 'response' || error.message === 'size' ? error.message : 'download';
     }
   }
-  finally { clearTimeout(timeout); state.pending = false; }
+  finally { clearTimeout(timeout); state.pending = false; state.autoTrailDownload = null; }
   if (Date.now() < mapNamesRetryAfter) setTimeout(() => {
     if (_lastRender?.D && _lastRender.D === _runsD) renderMapNames(_runsD);
   }, mapNamesRetryAfter - Date.now() + 50);
@@ -10783,7 +10807,7 @@ function hasSkiDayTable(D) { return !!(D && D.skiDay && isSkiSport(D.gpsSport ||
    its own key. Keyed copy falls back to its KEY where untranslated, hence the English written out. */
 function skiLiftWordT() { const t = loamT('Lift (ski lift)'); return t === 'Lift (ski lift)' ? 'Lift' : t; }
 
-function renderMapNames(D) {
+function renderMapNames(D, opening = false) {
   // Keep the section id so existing dashboard visibility preferences survive the shared lookup.
   const sec = document.getElementById('skiNamesSection');
   if (!sec) return;
@@ -10794,19 +10818,22 @@ function renderMapNames(D) {
   const state = routeMapState(D);
   const T = loamT, E = escapeHtml;
   const ski = profile === 'ski';
-  /* Ski names load without a tap (owner, 2026-10-29). The request names one-degree cells on Loam's
-     own site, coarser than the basemap tiles the page already fetches for the same track. Bike and
-     foot names stay behind the button: they download up to 120 squares from OpenFreeMap, whose terms
-     allow a download the user asks for, not one made on every opened ride. */
-  if (ski && state.bounds && !state.features && !state.pending && !state.autoTried
+  const autoTrails = !ski && autoTrailNamesEnabled();
+  // A trail download covers one opened session. Repainting controls or ending a retry
+  // cooldown must never start another download.
+  const downloadOnOpen = ski ? state.bounds : opening && autoTrails && state.tiles
+    && _lastRender?.D === D && _runsD === D && !document.hidden;
+  if (downloadOnOpen && !state.features && !state.pending && !state.autoTried
       && Date.now() >= mapNamesRetryAfter && navigator.onLine !== false) {
     state.autoTried = true;
     lookupMapNames(D, true);
     if (state.pending) return; // The lookup already repainted this section, and will again with names.
   }
   const controls = `${!(ski ? state.bounds : state.tiles) ? `<p class="visual-keep">${T('A compact outdoor GPS track is needed to find names. Trim any drive or select a smaller recording.')}</p>`
-      : (!state.features || ski) ? `<button type="button" id="skiNamesLookup" style="min-height:44px"${state.pending || Date.now() < mapNamesRetryAfter ? ' disabled' : ''}>${T(state.pending ? 'Finding names…' : ski && state.features ? 'Refresh names' : ski ? 'Find piste & lift names' : 'Find trail names')}</button>
-        <p class="dim visual-keep">${T(ski ? 'Downloads regional ski maps from Loam’s public site. Your GPS track and times stay on this device.' : 'Downloads the map squares your route passes through from OpenFreeMap. Your GPS track and times stay on this device.')}</p>` : ''}
+      : (!state.features || ski) ? `<button type="button" id="skiNamesLookup" style="min-height:44px"${state.pending || Date.now() < mapNamesRetryAfter ? ' disabled' : ''}>${T(state.pending ? 'Finding names…' : ski && state.features ? 'Refresh names' : ski ? 'Find piste & lift names' : 'Find trail names')}</button>` : ''}
+    ${ski && state.bounds ? `<p class="dim visual-keep">${T('Downloads regional ski maps from Loam’s public site. Your GPS track and times stay on this device.')}</p>` : ''}
+    ${ski ? '' : `<label class="trail-auto"><input type="checkbox" id="trailNamesAuto" aria-describedby="trailNamesInfo"${autoTrails ? ' checked' : ''}>${T('Find trail names automatically')}</label>
+      <p class="dim visual-keep" id="trailNamesInfo">${T('Turn on to download names for offline use when you open a GPS session. OpenFreeMap sees the map squares along your route. Your GPS track and times stay on this device.')}</p>`}
     <p class="visual-keep" role="status">${state.error ? state.error.startsWith('service:')
       ? T('The map-name service could not answer (HTTP {status}). Please try again later.', { status: state.error.split(':')[1] })
       : state.error === 'timeout' ? T('The map-name request timed out. Please try again later.')
@@ -10845,6 +10872,22 @@ function renderMapNames(D) {
     ${controls}
   </div>`;
   sec.querySelector('#skiNamesLookup')?.addEventListener('click', () => lookupMapNames(D));
+  sec.querySelector('#trailNamesAuto')?.addEventListener('change', event => {
+    const toggle = event.target;
+    try {
+      if (toggle.checked) localStorage.setItem(TRAIL_NAMES_AUTO_KEY, '1');
+      else localStorage.removeItem(TRAIL_NAMES_AUTO_KEY);
+    } catch (_) {
+      toggle.checked = autoTrailNamesEnabled();
+      sec.querySelector('[role=status]').textContent = T('Could not save this setting on this device.');
+      return;
+    }
+    if (!toggle.checked) state.autoTrailDownload?.abort();
+    else if (!state.features && !state.pending) {
+      state.autoTried = false;
+      renderMapNames(D, true);
+    }
+  });
   sec.querySelectorAll('[data-ski-map-row]').forEach(button => button.addEventListener('click', () => {
     const item = items[Number(button.dataset.skiMapRow)];
     const names = routeMapNamesFor(D, item.win, item.kind);
@@ -19346,7 +19389,7 @@ function librarySessionAvgHr(sensors, ride) {
   const hr = ((sensors && sensors.heartRate) || []).filter(r => r && r.bpm > 0 && r.t >= ride.start && r.t <= ride.end);
   return hr.length >= LIBRARY_AVG_HR_MIN_ROWS ? Math.round(hr.reduce((a, r) => a + r.bpm, 0) / hr.length) : null;
 }
-async function saveRideToLibrary({ filename, sport, sensors, ride, summary, turnCount, jumpCount, contentKey, turns, recordedAt, analysisKey, turnSidesUnreliable, bestEfforts, brisk, transportSpans, skiRunSegments }) {
+async function saveRideToLibrary({ filename, sport, sensors, ride, fitInRide, summary, turnCount, jumpCount, contentKey, turns, recordedAt, analysisKey, turnSidesUnreliable, bestEfforts, brisk, transportSpans, skiRunSegments }) {
   /* Build descent list with polylines + speed for every recording, not just
      runs — the MTB pipeline doesn't compute these natively. Bike descents get the
      net-drop floor; running keeps every graded segment (hill repeats are short).
@@ -19420,6 +19463,7 @@ async function saveRideToLibrary({ filename, sport, sensors, ride, summary, turn
   }
   const record = {
     filename, sport,
+    ...(isMtbFamily(sport) ? { riderTrack: riderHistoryTrack(sensors.location, ebikeRows({ sensors, ride, fitInRide }), ride) } : {}),
     sourceSession: LOAM_EMBEDDED && window.LOAM_RECORDING_ID ? window.LOAM_RECORDING_ID : null,
     /* Content hash when available (identical CSV in => identical key), else a
        composite of the ride window + distance. saveRide upserts on this so a
@@ -20303,7 +20347,7 @@ async function analyzeFitOnly(fitFile, onProgress, superseded, activity, triLeg 
   /* A leg is not saved: the library re-opens a row by re-analyzing its stored file, and this file
      opens as the race, so a leg row would be a door to the wrong room. */
   const saved = triLeg ? null : await saveRideToLibrary({
-    filename: fitFile.name, sport: gpsSport, sensors, ride, summary, jumpCount: ridingJumps.length, contentKey: contentHash,
+    filename: fitFile.name, sport: gpsSport, sensors, ride, fitInRide, summary, jumpCount: ridingJumps.length, contentKey: contentHash,
     recordedAt: fitRecordedAt,
     /* The library finds its descents afresh from the track, so a gondola ridden down would come back
        as a run. Its span is handed over to leave it out. */
@@ -32133,7 +32177,7 @@ async function analyze(files) {
 
     onProgress('saving to library');
     const saved = await saveRideToLibrary({
-      filename: sensorFile.name, sport, sensors, ride, summary,
+      filename: sensorFile.name, sport, sensors, ride, fitInRide, summary,
       turnCount: turns.length, jumpCount: ridingJumps.length, contentKey: fitFile ? null : contentHash, turns: confidenceScopedRide({ turns, calibWin }).turns, analysisKey: cacheKey,
       /* Computed at the CALL SITE, the arrangement the coach digest already uses, so the pinned
          `turnMechanics` keeps reading a finished field. This is the only saveRideToLibrary caller
@@ -43844,7 +43888,7 @@ function renderAllGps(D) {
     show('jumpsSection'); renderJumpSummary(D); renderJumpLaps(D); renderJumpsTable(D.ridingJumps);
   }
   if (!foot) renderShiftReview(D);
-  if (!foot) { const rows = ebikeRows(D); if (rows.length) { renderCadPower(rows, D.ride); renderAnalog(rows, D.ride); } }
+  if (!foot) { const rows = ebikeRows(D); if (rows.length) { renderCadPower(rows, D.ride, D); renderAnalog(rows, D.ride); } }
   renderGpsUpsell(D);
   renderEstimatedPower(D);
   renderHrZones(D);
@@ -46233,6 +46277,26 @@ const LOAM_NB = {
   'share of moving time, as this bike labels its modes': 'andel av tiden i bevegelse, slik denne sykkelen navngir modusene',
   'Mode {n}': 'Modus {n}',
   'Each climb': 'Hver stigning',
+  'Your avg': 'Ditt snitt',
+  'This ride': 'Denne turen',
+  'Compare previous rides': 'Sammenlign tidligere turer',
+  'Checking saved rides…': 'Sjekker lagrede turer…',
+  'Could not read saved rides.': 'Kunne ikke lese lagrede turer.',
+  '{change} W vs previous best · {best} W': '{change} W mot tidligere beste på {best} W',
+  'Same GPS start, finish and route. Both averages include coasting. Compare similar times and motor assistance.': 'Samme start, mål og rute målt med GPS. Begge snitt inkluderer frirulling. Sammenlign lignende tider og motorhjelp.',
+  'No earlier ride matched this climb with enough rider power data.': 'Fant ingen tidligere turer i denne stigningen med nok effektmålinger fra rytteren.',
+  'Not enough GPS data to match this climb.': 'For lite GPS-data til å kjenne igjen stigningen.',
+  'Reopen older rides to include any missing power data.': 'Åpne eldre turer på nytt for å ta med eventuelle manglende effektmålinger.',
+  'Check older recordings on this phone': 'Sjekk eldre opptak på denne telefonen',
+  'Loam will check available rides after you close this screen. Compare again later.': 'Loam sjekker tilgjengelige turer når du lukker skjermen. Sammenlign igjen senere.',
+  'Power by time thirds': 'Effekt per tredel av tiden',
+  'First third': 'Første tredel',
+  'Middle third': 'Midtre tredel',
+  'Last third': 'Siste tredel',
+  'Best {n} min': 'Beste {n} min',
+  'Best continuous efforts across the ride, excluding motor assist.': 'Beste sammenhengende innsats på turen, uten motorhjelp.',
+  'Rider power recorded for {time} of {total}.': 'Ryttereffekt registrert i {time} av {total}.',
+  'Climb averages include coasting and require at least 80% power coverage.': 'Snittet i hver stigning inkluderer frirulling og krever effektmålinger i minst 80 % av tiden.',
   '≥ {gain} gain · >3% grade · bike computer': '≥ {gain} stigning · >3% helning · sykkelcomputer',
   'Mode': 'Modus',
   'You': 'Du',
@@ -46457,6 +46521,8 @@ const LOAM_NB = {
   'Map names': 'Kartnavn',
   'Trail names': 'Stinavn',
   'Find trail names': 'Finn stinavn',
+  'Find trail names automatically': 'Finn stinavn automatisk',
+  'Could not save this setting on this device.': 'Kunne ikke lagre innstillingen på denne enheten.',
   'Recorded route': 'Registrert rute',
   'Names describe matched parts of your recorded track, not completion of an entire trail or route.': 'Navnene beskriver samsvarende deler av det registrerte sporet, ikke at du har fullført en hel sti eller rute.',
   'A compact outdoor GPS track is needed to find names. Trim any drive or select a smaller recording.': 'Et avgrenset utendørs GPS-spor trengs for å finne navn. Klipp bort eventuell bilkjøring eller velg et mindre opptak.',
@@ -46473,7 +46539,7 @@ const LOAM_NB = {
   'Data & attribution': 'Data og kreditering',
   'Downloads regional ski maps from Loam’s public site. Your GPS track and times stay on this device.': 'Laster ned regionale skikart fra Loams offentlige nettsted. GPS-sporet og tidspunktene forblir på denne enheten.',
   'Find piste & lift names': 'Finn navn på løyper og heiser',
-  'Downloads the map squares your route passes through from OpenFreeMap. Your GPS track and times stay on this device.': 'Laster ned kartrutene ruten din går gjennom fra OpenFreeMap. GPS-sporet og tidspunktene forblir på denne enheten.',
+  'Turn on to download names for offline use when you open a GPS session. OpenFreeMap sees the map squares along your route. Your GPS track and times stay on this device.': 'Slå på for å laste ned navn til bruk uten nett når du åpner en GPS-økt. OpenFreeMap ser kartrutene langs ruten din. GPS-sporet og tidspunktene forblir på denne enheten.',
   'The map-name service could not answer (HTTP {status}). Please try again later.': 'Kartnavntjenesten kunne ikke svare (HTTP {status}). Prøv igjen senere.',
   'The map-name request timed out. Please try again later.': 'Forespørselen om kartnavn tok for lang tid. Prøv igjen senere.',
   'The map-name service returned an incomplete response. Please try again later.': 'Kartnavntjenesten returnerte et ufullstendig svar. Prøv igjen senere.',
@@ -48882,6 +48948,7 @@ const LOAM_NB = {
   'Shift': 'Girskift',
   'All shifts': 'Alle girskift',
   'Rider work': 'Syklistens arbeid',
+  'Rider average': 'Syklistens snitt',
   'Motor work': 'Motorens arbeid',
   'Observed shifts': 'Registrerte girskift',
   'Elapsed minutes': 'Minutter fra start',
@@ -55827,6 +55894,10 @@ async function refreshRunBestEffortPRs(D, efforts) {
     };
   });
   const head = effortPRHeadline(read);
+  /* The same headline is the Run highlights card's WIN (paintRunWin). Kept on the render so a
+     redraw of the card -- a units toggle, a language switch -- does not lose it. */
+  if (D) D.effortWin = head ? { label: head.label || '', marginS: head.marginS, earlier: head.sessions - 1 } : null;
+  paintRunWin(D);
   const pr = document.getElementById('runBestEffortsPR');
   /* Hidden again when nothing qualifies: after a session is left out the bar can be missed again
      (it counts sessions), and this redraw runs over a table whose headline the last fill showed. */
@@ -56849,7 +56920,33 @@ function renderRunningTakeaway(D, pacing, unitLabel, cooper, decoupling) {
     <div class="run-story-actions"><button type="button" data-run-evidence="${target}">${loamT('See the evidence')}</button>
     <button type="button" class="ch-cta" onclick="openRunEvidence('coachSection')">${loamT('Ask about this run')}</button></div>`;
   card.querySelector('[data-run-evidence]').onclick = () => openRunEvidence(target);
+  paintRunWin(D);
   show('coachHighlights');
+}
+
+/* The run's WIN slot, the mirror of mtbWin (owner, 2026-10-17: "highlights could also emphasize wins
+   and not just something you did poorly"). It is the best-efforts panel's own headline and nothing
+   new: effortPRHeadline's gates -- the longest distance, faster than every earlier session, over
+   EFFORT_PR_MIN_SESSIONS, outside the GPS noise band -- decide it, so the card cannot celebrate what
+   the table below it calls "by less than GPS can tell". It arrives after the card (the library read
+   is async), so it is painted INTO the card when it lands and again whenever the card is redrawn.
+   Only on the run takeaway (the card with .run-story-actions); null removes it. */
+function paintRunWin(D) {
+  const card = document.getElementById('coachHighlightsCard');
+  if (!card || !card.querySelector('.run-story-actions')) return;
+  const old = card.querySelector('.do-win');
+  if (old) old.remove();
+  const w = D && D.effortWin;
+  if (!w || !(w.marginS < 0)) return;
+  const tot = Math.round(Math.abs(w.marginS));
+  const t = Math.floor(tot / 60) + ':' + String(tot % 60).padStart(2, '0');
+  const div = document.createElement('div');
+  div.className = 'do-slot do-win';
+  div.innerHTML = `<span class="do-badge">${loamT('WIN')}</span><span class="do-text"><strong>${
+    loamT('Your fastest {label} in Loam', { label: escapeHtml(w.label) })}</strong> &mdash; ${
+    loamT('{t} quicker than your best of {n} earlier sessions at this distance', { t, n: w.earlier })}.</span>`;
+  const h = card.querySelector('h3');
+  if (h) h.after(div); else card.prepend(div);
 }
 
 function runningHighlights(D) {
@@ -61363,6 +61460,11 @@ function renderAll(D) {
   _lastRender = { fn: renderAll, D };
   D.summary = summaryTurnsForSport(D.summary, D.turns, D.sport);
   backfillLibraryCornerLedger(D);
+  if (isMtbFamily(D.sport) && D.libraryRideId != null && (D.fitInRide?.length || D.sensors?.bike?.length)) {
+    getRide(D.libraryRideId).then(row => {
+      if (row && row.riderTrack === undefined) return fillRiderTrack(row, D);
+    }).catch(e => console.warn('rider track backfill', e));
+  }
   hideAllSections();
   prepareRoadExperience(D);
   /* AFTER hideAllSections, which clears it. This path is the descents-and-turns view, which serves a
@@ -61443,7 +61545,7 @@ function renderAll(D) {
      here are the two reads a time series cannot give -- cadence against motor power, and the
      motor-off stretches. */
   renderShiftReview(D);
-  { const rows = ebikeRows(D); if (rows.length) { renderCadPower(rows, D.ride); renderAnalog(rows, D.ride); } }
+  { const rows = ebikeRows(D); if (rows.length) { renderCadPower(rows, D.ride, D); renderAnalog(rows, D.ride); } }
   currentRide = D.ride;
   renderRunsPanel(D);
   postReplayTrack(D);
@@ -61666,6 +61768,8 @@ function mtbPageModel(D) {
   const riderWh = hasMotor ? mpEnergyWh(bikeRows, 'power') : null;
   const motorWh = hasMotor ? mpEnergyWh(bikeRows, 'motorPower') : null;
   const battery = hasMotor ? batteryUse(bikeRows) : null;
+  const climbStats = hasMotor ? cadPowerStats(bikeRows) : null;
+  const riderPower = hasMotor || sport === 'emtb' ? riderPowerModel(bikeRows, ride, climbStats?.climbs || []) : null;
   /* Apex speed by turn size and side. Sides are WITHHELD on a twisted body frame (sidesUnreliable)
      for the reason turnMechanics gives: the side is exactly what the tilt invents. */
   const bands = ['tight', 'medium', 'open'].map(b => {
@@ -61712,7 +61816,7 @@ function mtbPageModel(D) {
     hero, hr, hrAvg: hr.length ? Math.round(mpMean(hr.map(x => x.bpm))) : null,
     hrMax: hr.length ? Math.max(...hr.map(x => x.bpm)) : null,
     headCoverage, hasHead: headCoverage != null && headCoverage > 0.05, hasWrist: wristRows > 100,
-    hasFit: !!D.hasFit, fitUsed: fitRows.length > 0, fitRows, bikeRows, liveBike, hasMotor, riderWh, motorWh, battery,
+    hasFit: !!D.hasFit, fitUsed: fitRows.length > 0, fitRows, bikeRows, liveBike, hasMotor, riderWh, motorWh, battery, climbStats, riderPower,
     assistRatio: hasMotor && riderWh > 0 ? motorWh / riderWh : null,
     climbGain: mpClimbGain(D), elapsed: ride.end - ride.start, moving: s.duration,
     bands, jm, fitJumps, phoneJumps, jumpsAll, landings,
@@ -62234,6 +62338,64 @@ function mpHeadHTML(M) {
       <div class="mp-note analysis-explanation">${escapeHtml(loamT('The AirPods measure where the head points, not where the eyes look. Descriptive only: no corner here is graded on it.'))}</div>
     </article>`;
 }
+function mpRiderHTML(M) {
+  const power = M.riderPower;
+  if (!power) return '';
+  const efforts = power.best.map(b => {
+    const start = b.tStart - M.ride.start;
+    return `<div><span class="mp-strong">${escapeHtml(loamT('Best {n} min', { n: b.duration / 60 }))}</span>
+      <strong class="mp-big">${mpUnit(Math.round(b.watts), 'W')}</strong>
+      <span class="mp-muted">${fmtClock(start)}–${fmtClock(start + b.duration)}</span></div>`;
+  }).join('');
+  const coverage = loamT('Rider power recorded for {time} of {total}.', { time: mpTime(power.seconds), total: mpTime(M.elapsed) });
+  return `<section id="mpRider" class="mp-section" aria-label="${escapeHtml(loamT('Your watts'))}">
+    <div><h2 class="mp-h2">${escapeHtml(loamT('Your watts'))}</h2>
+      ${efforts ? `<p class="mp-sub">${escapeHtml(loamT('Best continuous efforts across the ride, excluding motor assist.'))}</p>` : ''}</div>
+    ${efforts ? `<div class="mp-efforts">${efforts}</div>` : ''}
+    <p class="mp-muted">${escapeHtml(coverage)}</p>
+    ${mpClimbsHTML(M)}
+  </section>`;
+}
+function riderCompareHTML() {
+  return `<button type="button" class="mp-btn mp-btn-ghost mp-history-compare">${escapeHtml(loamT('Compare previous rides'))}</button>
+    <div class="mp-history-result" aria-live="polite"></div>`;
+}
+function mpPacingHTML(M) {
+  const power = M.riderPower;
+  if (!power?.averages.some(Number.isFinite)) return '';
+  const options = M.climbStats.climbs.map((c, i) => power.averages[i] == null ? '' :
+    `<option value="${i}">${escapeHtml(loamT('Climb {n}', { n: i + 1 }))} · ${fmtClock(c.tStart - M.ride.start)}–${fmtClock(c.tEnd - M.ride.start)}</option>`);
+  return `<div class="mp-card-head"><label class="mp-strong" for="mpPaceClimb">${escapeHtml(loamT('Power by time thirds'))}</label>
+    <select id="mpPaceClimb">${options.join('')}</select></div><div class="mp-pace" aria-live="polite"></div>${riderCompareHTML()}`;
+}
+function mpClimbsHTML(M) {
+  const stats = M.climbStats;
+  let table = '';
+  if (stats && stats.climbs && stats.climbs.length) {
+    const labels = ['Climb', 'Your avg', 'Time', 'Motor', 'Cadence', 'HR', 'Mode', 'Battery'].map(label => loamT(label));
+    const rows = stats.climbs.map((c, i) => {
+      const win = M.bikeRows.filter(r => r.t_phone >= c.tStart && r.t_phone <= c.tEnd);
+      const hr = M.hr.filter(x => x.t >= c.tStart && x.t <= c.tEnd).map(x => x.bpm);
+      const bat = win.filter(r => r.batteryPct != null);
+      const batDelta = bat.length >= 2 ? bat[0].batteryPct - bat[bat.length - 1].batteryPct : null;
+      const rider = M.riderPower?.averages[i];
+      const motor = M.riderPower ? M.riderPower.motor[i] : c.avgAssist;
+      const modeCounts = new Map();
+      for (const r of win) if (r.assistMode != null) modeCounts.set(r.assistMode, (modeCounts.get(r.assistMode) || 0) + 1);
+      const modeNames = [...modeCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([m]) => mpAssistName(m, M));
+      const values = [i + 1 + ' · ' + U.elev(c.gain), rider != null ? Math.round(rider) + ' W' : '—', mpTime(Math.round(c.duration)),
+        motor != null ? Math.round(motor) + ' W' : '—',
+        c.avgCad != null ? Math.round(c.avgCad) + ' rpm' : '—', hr.length ? Math.round(mpMean(hr)) + ' bpm' : '—',
+        modeNames.join(', ') || '—', batDelta != null && batDelta > 0 ? '−' + batDelta + ' %' : '—'];
+      return `<tr>${values.map((v, col) => `<td${col === 1 ? ' class="mp-num mp-rider-watts"' : col > 1 ? ' class="mp-num"' : ''}><span class="mp-climb-value">${escapeHtml(String(v))}</span></td>`).join('')}</tr>`;
+    }).join('');
+    table = `<div class="mp-card mp-climbs-card"><div class="mp-card-head"><h3 class="mp-h3">${escapeHtml(loamT('Each climb'))}</h3><span class="mp-muted">${escapeHtml(loamT('≥ {gain} gain · >3% grade · bike computer', { gain: U.elev(stats.minClimbGain) }))}</span></div>
+      <div class="mp-table-wrap" tabindex="0" role="region" aria-label="${escapeHtml(loamT('Each climb'))}"><table class="mp-table mp-climbs"><thead><tr>${labels.map((label, col) => `<th scope="col"${col >= 1 ? ' class="mp-num"' : ''}>${escapeHtml(label)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
+      ${mpPacingHTML(M)}
+      ${M.riderPower ? `<p class="mp-muted">${escapeHtml(loamT('Climb averages include coasting and require at least 80% power coverage.'))}</p>` : ''}</div>`;
+  }
+  return table;
+}
 function mpMotorHTML(M) {
   if (!M.hasMotor) return '';
   const tiles = [];
@@ -62250,7 +62412,6 @@ function mpMotorHTML(M) {
         escapeHtml(loamT('about {dist} left at this pace', { dist: U.dist(leftM) }))));
     }
   }
-  const stats = cadPowerStats(M.bikeRows.length ? M.bikeRows : null);
   const downRows = M.bikeRows.filter(r => r.motorPower != null && (M.ride && (M.descents.some(x => r.t_phone >= x.tStart && r.t_phone <= x.tEnd))));
   if (downRows.length >= 20) tiles.push(mpTile(escapeHtml(loamT('Motor on the descents')), mpUnit(Math.round(mpMean(downRows.map(r => r.motorPower))), 'W'), escapeHtml(loamT('average while descending'))));
   /* Assist mode share by moving sample, labelled as this bike labels them (Levo: 1 Eco, 2 Trail,
@@ -62271,34 +62432,13 @@ function mpMotorHTML(M) {
       <div class="mp-split-bar">${order.map(([m, n], i) => `<span style="flex:${n} 0 0;background:${steps[i % steps.length]}" title="${escapeHtml((mpAssistName(m, M)) + ' ' + Math.round(n / moving * 100) + ' %')}"></span>`).join('')}</div>
       <div class="mp-legend-row">${order.map(([m, n], i) => `<span class="mp-legend"><span class="mp-dot mp-dot-sq" style="background:${steps[i % steps.length]}"></span>${escapeHtml(mpAssistName(m, M))} ${Math.round(n / moving * 100)} %</span>`).join('')}</div></div>`;
   }
-  let table = '';
-  if (stats && stats.climbs && stats.climbs.length) {
-    const labels = ['Climb', 'Mode', 'Time', 'You', 'Motor', 'Cadence', 'HR', 'Battery'].map(label => loamT(label));
-    const rows = stats.climbs.map((c, i) => {
-      const win = M.bikeRows.filter(r => r.t_phone >= c.tStart && r.t_phone <= c.tEnd);
-      const hr = M.hr.filter(x => x.t >= c.tStart && x.t <= c.tEnd).map(x => x.bpm);
-      const bat = win.filter(r => r.batteryPct != null);
-      const batDelta = bat.length >= 2 ? bat[0].batteryPct - bat[bat.length - 1].batteryPct : null;
-      const rider = win.map(r => r.power).filter(Number.isFinite);
-      const modeCounts = new Map();
-      for (const r of win) if (r.assistMode != null) modeCounts.set(r.assistMode, (modeCounts.get(r.assistMode) || 0) + 1);
-      const modeNames = [...modeCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([m]) => mpAssistName(m, M));
-      const values = [i + 1 + ' · ' + U.elev(c.gain), modeNames.join(', ') || '—', mpTime(c.duration),
-        rider.length ? Math.round(mpMean(rider)) + ' W' : '—', c.avgAssist != null ? Math.round(c.avgAssist) + ' W' : '—',
-        c.avgCad != null ? Math.round(c.avgCad) + ' rpm' : '—', hr.length ? Math.round(mpMean(hr)) + ' bpm' : '—',
-        batDelta != null && batDelta > 0 ? '−' + batDelta + ' %' : '—'];
-      return `<tr>${values.map((v, col) => `<td${col >= 2 ? ' class="mp-num"' : ''}><span class="mp-climb-value">${escapeHtml(String(v))}</span></td>`).join('')}</tr>`;
-    }).join('');
-    table = `<div class="mp-card mp-climbs-card"><div class="mp-card-head"><h3 class="mp-h3">${escapeHtml(loamT('Each climb'))}</h3><span class="mp-muted">${escapeHtml(loamT('≥ {gain} gain · >3% grade · bike computer', { gain: U.elev(stats.minClimbGain) }))}</span></div>
-      <div class="mp-table-wrap" tabindex="0" role="region" aria-label="${escapeHtml(loamT('Each climb'))}"><table class="mp-table mp-climbs"><thead><tr>${labels.map((label, col) => `<th scope="col"${col >= 2 ? ' class="mp-num"' : ''}>${escapeHtml(label)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div></div>`;
-  }
   return `<section id="mpMotor" class="mp-section" aria-label="${escapeHtml(loamT('Motor'))}">
       ${mpSectionHead(escapeHtml(loamT('Motor')), escapeHtml(loamT('What the bike did and what you did, from the bike computer\'s own power channels.')))}
       <div class="mp-tiles mp-tiles-plain">${tiles.join('')}</div>
       <div class="mp-card"><div class="mp-card-head"><h3 class="mp-h3">${escapeHtml(loamT('Rider and motor power'))}</h3><span class="mp-legend-row"><span class="mp-legend"><span class="mp-dot mp-dot-sq" style="background:#557a2f"></span>${escapeHtml(loamT('Rider'))}</span><span class="mp-legend"><span class="mp-dot mp-dot-sq" style="background:#1f7ba6"></span>${escapeHtml(loamT('Motor, stacked on top'))}</span></span></div>
         <div id="mpMotorChart" class="mp-plot"></div></div>
       ${modeBar}
-      ${table}
+      ${M.riderPower ? '' : mpClimbsHTML(M)}
       <div id="mpSlotCadPower" class="mp-slot"></div>
       <div id="mpSlotAnalog" class="mp-slot"></div>
     </section>`;
@@ -62358,6 +62498,7 @@ function mtbPageHTML(D, M) {
     </section>` : `<section id="mpBody" class="mp-section" data-optional="1" aria-label="${escapeHtml(loamT(bodyTitle))}"><div id="mpSlotHr" class="mp-slot"></div><div id="mpSlotEstPower" class="mp-slot"></div></section>`;
   return `${mpHeaderHTML(D, M)}
     ${mpHeadlineHTML(D, M)}
+    ${mpRiderHTML(M)}
     <section id="mpCoach" class="mp-section" aria-label="${escapeHtml(loamT('Coach'))}">
       ${mpSectionHead(escapeHtml(loamT('Coach')), escapeHtml(loamT('The number, the mechanism behind it, and what to try next lap. The coach only talks about what the sensors measured.')))}
       <div id="mpSlotHighlights" class="mp-slot"></div>
@@ -62516,6 +62657,21 @@ function mpHeroFromTrail(host, compared) {
   for (const el of host.querySelectorAll('#mpFactDrop, #mpPosterScope')) el.hidden = false;
 }
 function wireMtbPage(host, D, M) {
+  const climb = host.querySelector('#mpPaceClimb');
+  if (climb) {
+    const drawPacing = () => {
+      const thirds = M.riderPower.thirds[Number(climb.value)];
+      const scale = Math.max(1, ...thirds);
+      host.querySelector('.mp-pace').innerHTML = ['First third', 'Middle third', 'Last third'].map((label, i) => {
+        const w = thirds[i];
+        return `<div><span class="mp-muted">${escapeHtml(loamT(label))}</span><strong class="mp-strong">${w == null ? '—' : Math.round(w) + ' W'}</strong>
+          <div class="mp-bar"><div class="mp-bar-fill" style="width:${w == null ? 0 : w / scale * 100}%"></div></div></div>`;
+      }).join('');
+    };
+    wireRiderHistory(host, D, climb, M.climbStats.climbs, M.riderPower);
+    climb.onchange = drawPacing;
+    drawPacing();
+  }
   host.querySelectorAll('[data-act]').forEach(btn => {
     btn.onclick = (e) => {
       e.stopPropagation();
@@ -68572,6 +68728,17 @@ function recordedBikeReview(D) {
 }
 
 function bikeWorkWh(rows, field, start, end, continuous) {
+  const w = bikeWork(rows, field, start, end, continuous);
+  return w.seconds ? w.joules / 3600 : null;
+}
+// Include coasting zeros. Match BikeCoachEngine.powerMinCoverage for partial recordings.
+const BIKE_AVG_MIN_COVERAGE = 0.8;
+function bikeAvgPowerW(rows, field, start, end, continuous) {
+  const w = bikeWork(rows, field, start, end, continuous);
+  if (!(end > start) || w.seconds < BIKE_AVG_MIN_COVERAGE * (end - start)) return null;
+  return w.joules / w.seconds;
+}
+function bikeWork(rows, field, start, end, continuous) {
   let prev = null, work = 0, seconds = 0;
   for (const r of rows) {
     if (!Number.isFinite(r[field])) continue;
@@ -68585,7 +68752,267 @@ function bikeWorkWh(rows, field, start, end, continuous) {
     }
     prev = r;
   }
-  return seconds ? work / 3600 : null;
+  return { joules: work, seconds };
+}
+
+// Integrate between measured packets, then compare complete windows at one-second steps.
+// Restart the energy series at a pause or dropout so no best can span unseen seconds.
+function riderEfforts(rows, continuous) {
+  const best = [60, 300, 600].map(duration => ({ duration, watts: null }));
+  let prev = null, start, joules, prefix;
+  for (const r of rows) {
+    if (!Number.isFinite(r.rider)) continue;
+    if (!prev || !continuous(prev.t, r.t, 5)) {
+      start = r.t;
+      joules = 0;
+      prefix = [0];
+    } else {
+      const dt = r.t - prev.t;
+      while (start + prefix.length <= r.t) {
+        const elapsed = prefix.length;
+        const part = start + elapsed - prev.t;
+        const power = prev.rider + (r.rider - prev.rider) * part / dt;
+        const energy = joules + (prev.rider + power) * part / 2;
+        prefix.push(energy);
+        for (const b of best) {
+          if (elapsed < b.duration) continue;
+          const watts = (energy - prefix[elapsed - b.duration]) / b.duration;
+          if (b.watts == null || watts > b.watts) {
+            b.watts = watts;
+            b.tStart = start + elapsed - b.duration;
+          }
+        }
+      }
+      joules += (prev.rider + r.rider) * dt / 2;
+    }
+    prev = r;
+  }
+  return best.filter(b => b.watts != null);
+}
+
+function riderPowerModel(rows, ride, climbs, averagesOnly = false) {
+  const points = rows.filter(r => r.t_phone >= ride.start && r.t_phone <= ride.end && Number.isFinite(r.power))
+    .map(r => ({ t: r.t_phone, rider: r.power, motor: r.motorPower }));
+  if (points.length < 2) return null;
+  const continuous = (a, b, maxGap) => b > a && b - a <= maxGap && !hrZonesOverlapsPause(a, b, ride.pausedSpans || []);
+  const avg = (a, b) => bikeAvgPowerW(points, 'rider', a, b, continuous);
+  const averages = climbs.map(c => avg(c.tStart, c.tEnd));
+  const motor = climbs.map(c => bikeAvgPowerW(points, 'motor', c.tStart, c.tEnd, continuous));
+  if (averagesOnly) return { averages, motor };
+  const best = riderEfforts(points, continuous);
+  if (!best.length && !averages.some(Number.isFinite)) return null;
+  const { seconds } = bikeWork(points, 'rider', ride.start, ride.end, continuous);
+  const thirds = climbs.map(c => {
+    const step = (c.tEnd - c.tStart) / 3;
+    return [0, 1, 2].map(i => avg(c.tStart + step * i, c.tStart + step * (i + 1)));
+  });
+  return { best, averages, seconds, thirds, motor };
+}
+
+// Keep the measured channel and a sparse GPS clock together. A later ride can start or
+// end its climb in a different place, or split it in two at a brief flat.
+function riderHistoryTrack(location, rows, ride) {
+  const power = [], gps = [];
+  for (const r of rows || []) {
+    if (!(r.t_phone >= ride.start && r.t_phone <= ride.end) || !Number.isFinite(r.power)) continue;
+    power.push(r.t_phone, r.power, Number.isFinite(r.motorPower) ? r.motorPower : NaN);
+  }
+  if (power.length < 6) return null;
+  let prev = null;
+  for (const p of location || []) {
+    if (!(p.t >= ride.start && p.t <= ride.end) || !Number.isFinite(p.latitude) || !Number.isFinite(p.longitude)) continue;
+    if (prev && (p.t <= prev.t || (p.t - prev.t < 3 && haversineMeters(prev.latitude, prev.longitude, p.latitude, p.longitude) < 4))) continue;
+    // Integer centiseconds and microdegrees avoid losing GPS precision in Float32.
+    gps.push(Math.round(p.t * 100), Math.round(p.latitude * 1e6), Math.round(p.longitude * 1e6));
+    prev = p;
+  }
+  return gps.length < 12 ? null : { gps: new Int32Array(gps), power: new Float32Array(power), pauses: ride.pausedSpans || [] };
+}
+
+function riderClimbPath(location, c) {
+  const at = t => [roadSampleAt(location, t, 'latitude'), roadSampleAt(location, t, 'longitude')];
+  const first = at(c.tStart), last = at(c.tEnd);
+  if (![...first, ...last].every(Number.isFinite)) return null;
+  const poly = [first];
+  let prev = c.tStart;
+  for (const p of location) {
+    if (!(p.t > c.tStart && p.t < c.tEnd) || !Number.isFinite(p.latitude) || !Number.isFinite(p.longitude)) continue;
+    if (p.t - prev > 10 || haversineMeters(...poly[poly.length - 1], p.latitude, p.longitude) > 100) return null;
+    prev = p.t;
+    poly.push([p.latitude, p.longitude]);
+  }
+  if (c.tEnd - prev > 10 || poly.length < 4 || haversineMeters(...poly[poly.length - 1], ...last) > 100) return null;
+  poly.push(last);
+  const length = polylineSpanMeters(poly, 0, 1);
+  return length >= 100 ? { poly, length } : null;
+}
+
+// Require both gates and the same trail in both directions of the containment test.
+// An out-and-back detour can cover the entire reference while adding unrelated work.
+function riderClimbMatch(path, track) {
+  if (!path || !track) return null;
+  const { gps, power, pauses } = track;
+  if (!(gps?.length >= 12 && power?.length >= 6)) return null;
+  const poly = [];
+  for (let i = 0; i < gps.length; i += 3) poly.push([gps[i + 1] / 1e6, gps[i + 2] / 1e6]);
+  const { a, b } = resolveGates(poly, path.poly[0], path.poly[path.poly.length - 1], path.length);
+  if (a.distM > SEG_CORRIDOR_M || b.distM > SEG_CORRIDOR_M || b.frac <= a.frac) return null;
+  const clip = polylineSliceFrac(poly, a.frac, b.frac).points;
+  const length = polylineSpanMeters(clip, 0, 1);
+  // Short switchbacks vary more in GPS length than in shape. Still reject an extra
+  // loop or a shortcut, even when that loop stays inside the trail corridor.
+  if (Math.abs(length / path.length - 1) > 0.15) return null;
+  const same = (route, ref) => {
+    const ov = segmentOverlap(route, decimatePolyline(ref, 100));
+    return segmentOverlapMatches(ov) && ov.coverage >= 0.95;
+  };
+  if (!same(clip, path.poly) || !same(path.poly, clip)) return null;
+  // Vertex spacing varies with speed. Interpolate packet times, never index × duration.
+  const time = frac => {
+    const x = frac * (poly.length - 1), i = Math.floor(x);
+    return (gps[i * 3] + (x - i) * (gps[Math.ceil(x) * 3] - gps[i * 3])) / 100;
+  };
+  const start = time(a.frac), end = time(b.frac);
+  for (let i = Math.floor(a.frac * (poly.length - 1)) + 1; i <= Math.ceil(b.frac * (poly.length - 1)); i++) {
+    if (gps[i * 3] - gps[i * 3 - 3] > 1000 || haversineMeters(...poly[i - 1], ...poly[i]) > 100) return null;
+  }
+  const samples = [];
+  for (let i = 0; i < power.length; i += 3) samples.push({ t: power[i], rider: power[i + 1], motor: power[i + 2] });
+  const continuous = (a, b, gap) => b > a && b - a <= gap && !hrZonesOverlapsPause(a, b, pauses);
+  const avg = key => bikeAvgPowerW(samples, key, start, end, continuous);
+  const watts = avg('rider');
+  return watts == null ? null : { start, end, watts, motor: avg('motor') };
+}
+
+// A session date must come from the recording. The library's undated fallback is the import date.
+function riderRecordingMs(row) {
+  if (/\.fit$/i.test(row.filename || '')) return Date.parse(row.recordedAt);
+  return parseUTCFromFilename(row.filename || '')?.getTime() ?? NaN;
+}
+
+function riderEarlierRides(rows, id, startMs) {
+  return rows.filter(r => {
+    if (r.id === id || !isMtbFamily(r.sport) || r.effortsExcluded || !(r.rideEnd > r.rideStart)) return false;
+    const ms = riderRecordingMs(r);
+    return Number.isFinite(ms) && ms + r.rideEnd * 1000 <= startMs;
+  }).sort((a, b) => riderRecordingMs(b) - riderRecordingMs(a));
+}
+
+function riderClimbHistory(path, rides) {
+  const matches = [];
+  for (const r of rides) {
+    const m = riderClimbMatch(path, r.riderTrack);
+    if (!m) continue;
+    const ms = riderRecordingMs(r);
+    const from = ms + m.start * 1000, to = ms + m.end * 1000;
+    // A phone, a companion file and a merged ride may all describe one pass.
+    if (matches.some(p => p.from < to && from < p.to)) continue;
+    matches.push({ from, to, duration: m.end - m.start, watts: m.watts, motor: m.motor });
+  }
+  return matches.sort((a, b) => b.from - a.from);
+}
+
+// Existing rows acquire the same data when reopened or compared. Read one analysis at a
+// time and recheck its identity in the write transaction in case the rider has trimmed it.
+async function fillRiderTrack(row, data) {
+  if (row.riderTrack !== undefined) return;
+  if (!data && row.analysisKey) data = (await getCachedAnalysis(row.analysisKey))?.data;
+  if (!data && /\.fit$/i.test(row.filename || '')) {
+    const source = await getRideSource(row.dedupKey);
+    if (!source) return;
+    const { records } = extractFitData(parseFIT(source.bytes));
+    const { sensors, startFitSec } = fitOnlySensors(records);
+    data = { sensors, ride: { start: row.rideStart, end: row.rideEnd },
+      fitInRide: records.map(r => ({ ...r, t_phone: r.ts - startFitSec })) };
+  }
+  if (!data?.ride || (data.libraryRideId != null && data.libraryRideId !== row.id)
+      || data.ride.start !== row.rideStart || data.ride.end !== row.rideEnd) return;
+  const track = riderHistoryTrack(data.sensors?.location, ebikeRows(data), data.ride);
+  const db = await openLibrary();
+  const store = _tx(db, 'rides', 'readwrite');
+  const current = await _req(store.get(row.id));
+  if (!current || current.savedAt !== row.savedAt || current.analysisKey !== row.analysisKey) return;
+  row.riderTrack = track;
+  await _req(store.put({ ...current, riderTrack: track }));
+}
+
+function riderHistoryHTML(now, past) {
+  const best = Math.max(...past.map(p => Math.round(p.watts)));
+  const w = Math.round(now.watts), delta = w - best;
+  const h = s => escapeHtml(loamT(s));
+  const label = loamT('{change} W vs previous best · {best} W', { change: (delta > 0 ? '+' : '') + delta, best });
+  const max = Math.max(now.watts, ...past.map(p => p.watts), 1);
+  const rows = [now, ...past].map((r, i) => {
+    const date = i ? roadRideDateText(r.from, loamLang()) : loamT('This ride');
+    return `<tr><th scope="row">${escapeHtml(date)}</th><td class="mp-num"><strong>${Math.round(r.watts)} W</strong>
+      <div class="mp-bar"><div class="mp-bar-fill" style="width:${r.watts / max * 100}%"></div></div></td>
+      <td class="mp-num">${fmtClockRounded(r.duration)}</td><td class="mp-num">${r.motor == null ? '—' : Math.round(r.motor) + ' W'}</td></tr>`;
+  }).join('');
+  return `<strong class="mp-strong">${escapeHtml(label)}</strong>
+    <div class="mp-table-wrap"><table class="mp-table mp-history"><thead><tr><th>${h('Ride')}</th>
+      <th class="mp-num">${h('Your avg')}</th><th class="mp-num">${h('Time')}</th><th class="mp-num">${h('Motor')}</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>
+    <p class="mp-muted">${h('Same GPS start, finish and route. Both averages include coasting. Compare similar times and motor assistance.')}</p>`;
+}
+
+function wireRiderHistory(host, D, select, climbs, power) {
+  const slot = host.querySelector('.mp-history-result');
+  const compare = host.querySelector('.mp-history-compare');
+  const ms = D.recordedAt ? Date.parse(D.recordedAt) : parseUTCFromFilename(D.title || '')?.getTime();
+  if (!Number.isFinite(ms)) { compare.hidden = true; return; }
+  let history = null, requested = false;
+  function draw() {
+    if (!history || !slot.isConnected) return;
+    const i = Number(select.value), c = climbs[i];
+    const path = riderClimbPath(D.sensors.location || [], c);
+    const past = path ? riderClimbHistory(path, history) : [];
+    if (past.length) {
+      slot.innerHTML = riderHistoryHTML({ watts: power.averages[i], duration: c.duration, motor: power.motor[i] }, past);
+    } else {
+      slot.textContent = loamT(path ? 'No earlier ride matched this climb with enough rider power data.' : 'Not enough GPS data to match this climb.');
+    }
+    const missing = history.filter(r => r.riderTrack === undefined);
+    if (!missing.length) return;
+    const note = document.createElement('p');
+    note.className = 'mp-muted';
+    note.textContent = loamT('Reopen older rides to include any missing power data.');
+    slot.append(note);
+    const sessions = missing.map(r => r.sourceSession || r.filename).filter(f => /\.csv$/i.test(f));
+    if (!sessions.length || !LOAM_EMBEDDED || !window.webkit?.messageHandlers?.loam) return;
+    if (requested) {
+      note.textContent = loamT('Loam will check available rides after you close this screen. Compare again later.');
+      return;
+    }
+    const button = document.createElement('button');
+    button.className = 'mp-btn mp-btn-ghost';
+    button.textContent = loamT('Check older recordings on this phone');
+    button.onclick = () => {
+      window.webkit.messageHandlers.loam.postMessage({ type: 'backfillRunSummaries', sessions });
+      requested = true;
+      draw();
+    };
+    slot.append(button);
+  }
+  select.addEventListener('change', draw);
+  compare.onclick = async () => {
+    compare.disabled = true;
+    slot.textContent = loamT('Checking saved rides…');
+    try {
+      const earlier = riderEarlierRides(await listRides(), D.libraryRideId, ms + D.ride.start * 1000);
+      for (const row of earlier) {
+        if (!slot.isConnected) return;
+        if (row.riderTrack === undefined) {
+          try { await fillRiderTrack(row); } catch (e) { console.warn('rider history', e); }
+        }
+      }
+      history = earlier;
+      draw();
+      compare.hidden = true;
+    } catch (e) {
+      compare.disabled = false;
+      slot.textContent = loamT('Could not read saved rides.');
+    }
+  };
 }
 
 function renderShiftReview(D) {
@@ -68619,6 +69046,8 @@ function renderShiftReview(D) {
     const right = selected ? Math.min(end, selected.t + 10) : hi;
     const work = ['rider', 'motor'].map(f => bikeWorkWh(bike, f, lo, hi, continuous));
     const summary = [];
+    const riderAvg = bikeAvgPowerW(bike, 'rider', lo, hi, continuous);
+    if (riderAvg != null) summary.push(loamT('Rider average') + ' ' + Math.round(riderAvg) + ' W');
     if (work[0] != null) summary.push(loamT('Rider work') + ' ' + loamNum(work[0], 1) + ' Wh');
     if (work[1] != null) summary.push(loamT('Motor work') + ' ' + loamNum(work[1], 1) + ' Wh');
     const battery = bike.filter(r => Number.isFinite(r.battery) && r.t >= lo && r.t <= hi);
@@ -68702,7 +69131,7 @@ function renderShiftReview(D) {
   chooseClimb();
 }
 
-function renderCadPower(fitInRide, ride) {
+function renderCadPower(fitInRide, ride, D) {
   const sec = document.getElementById('cadPowerSection');
   if (!sec) return;
   const st = cadPowerStats(fitInRide);
@@ -68752,12 +69181,28 @@ function renderCadPower(fitInRide, ride) {
     if (!climbs.length) { climbsWrap.classList.add('hidden'); }
     else {
       climbsWrap.classList.remove('hidden');
+      const power = riderPowerModel(fitInRide, ride, climbs, true);
+      climbsWrap.querySelector('.classic-rider-history')?.remove();
+      if (power?.averages.some(Number.isFinite) && D && isMtbFamily(displaySport(D)) && (D.gpsOnly || !mtbPageWanted())) {
+        const panel = document.createElement('div');
+        panel.className = 'classic-rider-history mp-card';
+        const select = document.createElement('select');
+        select.setAttribute('aria-label', loamT('Climb'));
+        climbs.forEach((c, i) => {
+          if (power.averages[i] != null) select.add(new Option(loamT('Climb {n}', { n: i + 1 }), String(i)));
+        });
+        panel.innerHTML = riderCompareHTML();
+        panel.prepend(select);
+        climbsWrap.append(panel);
+        wireRiderHistory(panel, D, select, climbs, power);
+      }
       const tb = document.querySelector('#cadPowerClimbsTable tbody');
       tb.innerHTML = climbs.map((c, i) => {
         const lug = c.lugPct == null ? '—' : `${c.lugPct}%`;
         const lugStyle = (c.lugPct != null && c.lugPct >= 30) ? ' style="color:#c54b3c;font-weight:600;"' : '';
         return `<tr>
           <td>${i + 1}</td>
+          <td>${power?.averages[i] != null ? Math.round(power.averages[i]) + ' W' : '—'}</td>
           <td class="dim">ride+${(c.tStart - ride.start).toFixed(0)}s</td>
           <td>${c.dist != null ? U.dist(c.dist) : '—'}</td>
           <td>${c.gain != null ? U.elev(c.gain) : '—'}</td>
@@ -70617,7 +71062,7 @@ const LOAM_VERSION = '1.5.0';
    literal in the render, because it was hardcoded to 'August 2026' and would have gone stale
    silently at the next release: a version bump and a date that disagree is worse than no date. */
 const LOAM_RELEASED = 'September 2026';
-const LOAM_BUILD = 'c9aa1f835 · 2026-12-24';
+const LOAM_BUILD = 'c768360d8 · 2026-12-26';
 const LOAM_WHATS_NEW = [
   { h: 'New', items: [
     /* 1.5 leads each section; what follows is earlier releases, kept because this sheet is the only
