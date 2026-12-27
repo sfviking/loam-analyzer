@@ -4068,6 +4068,13 @@ function loamSeasonRequested(search, host) {
   .mp-history-result { display:grid; gap:10px; min-width:0; }
   .mp-history-result:empty, .mp-history-compare[hidden] { display:none; }
   .mp-history-compare { justify-content:center; }
+  .mp-watt-trend { min-width:0; font-variant-numeric:tabular-nums; }
+  .mp-watt-trend output { color:var(--moss); font-weight:600; font-size:13px; }
+  .mp-watt-trend svg { display:block; width:calc(100% - 56px); margin:14px 12px 27px 44px; overflow:visible; color:var(--moss); touch-action:pan-y; }
+  .mp-watt-trend text { fill:var(--text-dim); font-size:12px; }
+  .mp-watt-trend circle { fill:var(--surface); stroke:currentColor; stroke-width:2px; }
+  .mp-watt-trend circle:last-of-type { fill:currentColor; }
+  .mp-watt-trend circle.active { stroke-width:3px; }
   .mp-table.mp-history { min-width:0; font-size:13px; }
   .mp-history th, .mp-history td { padding:7px 4px; letter-spacing:0; text-transform:none; }
   .mp-history .mp-bar { margin-top:4px; height:5px; }
@@ -46280,6 +46287,7 @@ const LOAM_NB = {
   'Your avg': 'Ditt snitt',
   'This ride': 'Denne turen',
   'Compare previous rides': 'Sammenlign tidligere turer',
+  'Your average watts over time': 'Din snitteffekt over tid',
   'Checking saved rides…': 'Sjekker lagrede turer…',
   'Could not read saved rides.': 'Kunne ikke lese lagrede turer.',
   '{change} W vs previous best · {best} W': '{change} W mot tidligere beste på {best} W',
@@ -68936,6 +68944,82 @@ async function fillRiderTrack(row, data) {
   await _req(store.put({ ...current, riderTrack: track }));
 }
 
+// Place each effort at its actual start time. A long break between rides is not
+// evidence of a steady change in watts, so use a dotted connector across gaps longer than six weeks.
+function drawRiderTrend(host, now, past) {
+  const rides = [...past].reverse().concat(now);
+  const first = rides[0].from, span = now.from - first;
+  if (!(span > 0)) return;
+  const watts = rides.map(r => Math.round(r.watts));
+  const min = Math.min(...watts), max = Math.max(...watts);
+  const step = [10, 20, 25, 50, 100, 200, 500].find(s => Math.ceil(max / s) - Math.floor(min / s) <= 4) || 1000;
+  const bottom = Math.max(0, Math.floor(min / step) - 1, Math.ceil(max / step) - 4) * step;
+  const xFrac = r => (r.from - first) / span;
+  const x = r => 100 * xFrac(r) + '%';
+  const yFrac = w => 1 - (w - bottom) / (4 * step);
+  const y = w => 100 * yFrac(w) + '%';
+  const grid = Array.from({ length:5 }, (_, i) => {
+    const w = bottom + i * step;
+    return `<line x2="100%" y1="${y(w)}" y2="${y(w)}" stroke="var(--border)"/>
+      <text x="-8" y="${y(w)}" dy="4" text-anchor="end">${w}</text>`;
+  }).join('');
+  const lines = rides.map((r, i) => {
+    if (!i) return '';
+    const gap = r.from - rides[i - 1].from > 42 * 86400000 ? ' stroke-dasharray="3 5"' : '';
+    return `<line x1="${x(rides[i - 1])}" y1="${y(watts[i - 1])}" x2="${x(r)}" y2="${y(watts[i])}" stroke="currentColor" stroke-width="2"${gap}/>`;
+  }).join('');
+  const dots = rides.map((r, i) => `<circle cx="${x(r)}" cy="${y(watts[i])}" r="4"/>`).join('');
+  const lang = loamLang();
+  const title = escapeHtml(loamT('Your average watts over time'));
+  const sameDay = roadRideDateText(first, lang) === roadRideDateText(now.from, lang);
+  const dates = [first, first + span / 2, now.from].map((t, i) => {
+    if (i === 1 && span < 7 * 86400000) return '';
+    const format = sameDay ? { hour:'numeric', minute:'2-digit' } : { month:'short', day:'numeric' };
+    if (!sameDay && span >= 300 * 86400000) format.year = '2-digit';
+    const label = new Intl.DateTimeFormat(lang === 'en' ? undefined : lang, format).format(t);
+    return `<text x="${50 * i}%" y="100%" dy="21" text-anchor="${['start', 'middle', 'end'][i]}">${escapeHtml(label)}</text>`;
+  }).join('');
+  host.innerHTML = `<div class="mp-card-head"><strong class="mp-strong">${title}</strong><output></output></div>
+    <svg height="124" role="slider" aria-label="${title}" tabindex="0" aria-valuemin="1" aria-valuemax="${rides.length}">${grid}${dates}${lines}${dots}</svg>`;
+  const svg = host.querySelector('svg'), points = svg.querySelectorAll('circle');
+  let index;
+  function show(i) {
+    if (i === index || !rides[i]) return;
+    if (index != null) {
+      points[index].classList.remove('active');
+      points[index].setAttribute('r', 4);
+    }
+    index = i;
+    points[i].classList.add('active');
+    points[i].setAttribute('r', 6);
+    const label = roadRideDateText(rides[i].from, lang) + ' · ' + watts[i] + ' W';
+    host.querySelector('output').textContent = label;
+    svg.setAttribute('aria-valuenow', i + 1);
+    svg.setAttribute('aria-valuetext', label);
+  }
+  svg.onpointerdown = svg.onpointermove = e => {
+    // Scrolling the graph under a stationary mouse can also fire pointermove.
+    if (e.type === 'pointermove' && !e.buttons) return;
+    if (e.type === 'pointerdown') svg.setPointerCapture(e.pointerId);
+    const box = svg.getBoundingClientRect();
+    let nearest = 0, distance = Infinity;
+    rides.forEach((r, i) => {
+      const dx = box.left + box.width * xFrac(r) - e.clientX;
+      const dy = box.top + box.height * yFrac(watts[i]) - e.clientY;
+      const d = dx * dx + dy * dy;
+      if (d < distance) { nearest = i; distance = d; }
+    });
+    show(nearest);
+  };
+  svg.onkeydown = e => {
+    const keys = { ArrowLeft:index - 1, ArrowDown:index - 1, ArrowRight:index + 1, ArrowUp:index + 1, Home:0, End:rides.length - 1 };
+    if (!Object.hasOwn(keys, e.key)) return;
+    e.preventDefault();
+    show(keys[e.key]);
+  };
+  show(rides.length - 1);
+}
+
 function riderHistoryHTML(now, past) {
   const best = Math.max(...past.map(p => Math.round(p.watts)));
   const w = Math.round(now.watts), delta = w - best;
@@ -68948,7 +69032,7 @@ function riderHistoryHTML(now, past) {
       <div class="mp-bar"><div class="mp-bar-fill" style="width:${r.watts / max * 100}%"></div></div></td>
       <td class="mp-num">${fmtClockRounded(r.duration)}</td><td class="mp-num">${r.motor == null ? '—' : Math.round(r.motor) + ' W'}</td></tr>`;
   }).join('');
-  return `<strong class="mp-strong">${escapeHtml(label)}</strong>
+  return `<div class="mp-watt-trend"></div><strong class="mp-strong">${escapeHtml(label)}</strong>
     <div class="mp-table-wrap"><table class="mp-table mp-history"><thead><tr><th>${h('Ride')}</th>
       <th class="mp-num">${h('Your avg')}</th><th class="mp-num">${h('Time')}</th><th class="mp-num">${h('Motor')}</th></tr></thead>
       <tbody>${rows}</tbody></table></div>
@@ -68967,7 +69051,9 @@ function wireRiderHistory(host, D, select, climbs, power) {
     const path = riderClimbPath(D.sensors.location || [], c);
     const past = path ? riderClimbHistory(path, history) : [];
     if (past.length) {
-      slot.innerHTML = riderHistoryHTML({ watts: power.averages[i], duration: c.duration, motor: power.motor[i] }, past);
+      const now = { from: ms + c.tStart * 1000, watts: power.averages[i], duration: c.duration, motor: power.motor[i] };
+      slot.innerHTML = riderHistoryHTML(now, past);
+      drawRiderTrend(slot.querySelector('.mp-watt-trend'), now, past);
     } else {
       slot.textContent = loamT(path ? 'No earlier ride matched this climb with enough rider power data.' : 'Not enough GPS data to match this climb.');
     }
@@ -71062,7 +71148,7 @@ const LOAM_VERSION = '1.5.0';
    literal in the render, because it was hardcoded to 'August 2026' and would have gone stale
    silently at the next release: a version bump and a date that disagree is worse than no date. */
 const LOAM_RELEASED = 'September 2026';
-const LOAM_BUILD = 'c768360d8 · 2026-12-26';
+const LOAM_BUILD = '9f97d7e03 · 2026-12-26';
 const LOAM_WHATS_NEW = [
   { h: 'New', items: [
     /* 1.5 leads each section; what follows is earlier releases, kept because this sheet is the only
