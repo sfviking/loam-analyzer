@@ -2968,6 +2968,7 @@ function loamSeasonRequested(search, host) {
             <option value="golf">Golf (beta)</option>
             <option value="swimming">Swimming (beta)</option>
             <option value="skiing">Ski (beta)</option>
+            <option value="snowboarding">Snowboard (test)</option>
             <option value="xcski">Cross-country ski (beta)</option>
             <option value="rowing">Rowing machine (beta)</option>
           </select>
@@ -6819,6 +6820,7 @@ const SPORT_LEX = {
      RECORDING: "drop another ski day covering this segment". */
   xcski: { activity: 'Cross-country ski', signature: 'XC SKI', ctaVerb: 'ski', gerund: 'skiing', done: 'skied', legend: 'route', noun: 'ski session', nounPlural: 'ski sessions' },
   row:  { activity: 'Row',  signature: 'ROW',  ctaVerb: 'row',  gerund: 'rowing', done: 'rowed', legend: 'strokes', noun: 'rowing session', nounPlural: 'rowing sessions' },
+  snowboard: { activity: 'Snowboard', signature: 'SNOWBOARD', ctaVerb: 'ride', gerund: 'riding', done: 'ridden', legend: 'route', noun: 'snowboard day', nounPlural: 'snowboard days' },
   ski:  { activity: 'Ski',  signature: 'SKI',  ctaVerb: 'ski',  gerund: 'skiing', done: 'skied', legend: 'turns', noun: 'ski day', nounPlural: 'ski days' },
 };
 /* `noun`/`nounPlural` name a whole RECORDING, for the copy that talks about OTHER recordings: "drop
@@ -6885,6 +6887,7 @@ function normalizeSport(sport) {
   if (isGolfSport(sport)) return 'golf';
   if (isSwimSport(sport)) return 'swim';
   if (isSkiSport(sport)) return 'ski';
+  if (sport === 'snowboarding' || sport === 'snowboard') return 'snowboard';
   if (SPORT_LEX[sport]) return sport;
   /* CATCH-ALL, and the reason swimming shipped calling itself a ride: an unrecognized sport silently
      becomes MTB here, so every shared surface reads "ride" with nothing failing anywhere. A new sport
@@ -7012,6 +7015,8 @@ function activityIcon(sport) {
     body = `<circle cx="15.8" cy="7" r="2.1"/><path d="M3 12c2.2-2 4.2-2 6.2 0s4 2 6 0 4-2 5.8-.2M3 16c2.2-2 4.2-2 6.2 0s4 2 6 0 4-2 5.8-.2m-12.3-4 3.1-4 3.8 2.1"/>`;
   } else if (kind === 'row') {
     body = `<circle cx="9" cy="6.2" r="2.1"/><path d="m8.3 10-2 5.5h5.2l3.5 3.5M9 11.5l4.5 2 5.5-3.5M3 19.5h18"/>`;
+  } else if (kind === 'snowboard') {
+    body = `<circle cx="13.5" cy="4.2" r="2"/><path d="m12.6 8-2.4 4.6 3.6 2 .8 4.2m-4.4-6.2-2.4 3.8.8 3M12.6 8l3.4 2.6 3.4-1M12.2 8.4 7.6 9.6M4 19c4.8 2.6 11.2 2.9 16.2.6"/>`;
   } else if (kind === 'ski' || kind === 'xcski') {
     body = `<circle cx="14.7" cy="4.2" r="2"/><path d="m12.8 8.1-2.9 4.4 4.1 2.3 3.3 4.1M10 12.5l-4.1 1.2m6.9-5.6 3 3 3.7.4M3 19.5l7.1 1.1m2.2-.3 8.7 1.2M7.2 9l-2.7 10"/>`;
   } else {
@@ -19712,9 +19717,8 @@ function detectTurns(t, yawSeg, yawMetric, rollSmooth, rideStart, rideEnd, param
    skiing); everything else (cycling, e-biking = 21, or absent, e.g. the Avinox export which declares
    none) is treated as a ride. This is what keeps a Strava run/hike exported as .fit from rendering
    as a mountain-bike ride. We trust the declared sport rather than guessing from cadence: crank RPM
-   and running step rate overlap, and an e-bike carries cadence too. Snowboarding (14) and cross-
-   country skiing (12) still read as a ride: the first would be labelled a ski day, the second has
-   no lifts for the ski reads to stand on. */
+   and running step rate overlap, and an e-bike carries cadence too. Snowboarding (14)
+   and cross-country skiing (12) have views of their own. */
 function fitDeclaredSport(messages) {
   let sport = null;
   const sportMsg = messages.find(m => m.gm === 12);
@@ -19724,6 +19728,7 @@ function fitDeclaredSport(messages) {
   if (sport === 1) return 'run';
   if (sport === 11 || sport === 16 || sport === 17) return 'walk';
   if (sport === 13) return 'skiing';
+  if (sport === 14) return 'snowboard';
   return 'ride';
 }
 
@@ -20169,9 +20174,10 @@ function computeGpsSummary(sensors, ride, segments) {
 function fitActivity(messages, records, userSport) {
   const motor = records.filter(r => r.motorPower != null && r.motorPower > 0).length >= 20;
   const assisted = motor || fitIsEbike(messages);
-  const explicit = ['mtb', 'emtb', 'road', 'running', 'walking', 'xcski'].includes(userSport);
+  const explicit = ['mtb', 'emtb', 'road', 'running', 'walking', 'xcski', 'snowboarding'].includes(userSport);
   let sport = explicit ? normalizeSport(userSport) : fitDeclaredSport(messages);
   if (sport === 'xcski' || userSport === 'nordic') return { sport: 'xcski', road: false, assisted: false, reason: 'declared-nordic' };
+  if (sport === 'snowboard') return { sport, road: false, assisted: false, reason: 'declared-snowboard' };
   let reason = 'not-applicable';
   if (!explicit && sport === 'ride') {
     const label = emtbLabel({ userSport: 'auto', detectedSport: 'mtb', fitRecords: records, prefersEmtb: false });
@@ -20268,6 +20274,8 @@ async function analyzeFitOnly(fitFile, onProgress, superseded, activity, triLeg 
     return finishNordic({ ...input, span, fileTotals: input.fileTotals, cropped: !!cropF,
       contentKey: contentHash, cacheKey:contentHash+':xcski'+(cropF?':crop='+cropF.start+'-'+cropF.end:''), file: fitFile, recordedAt: new Date((input.startFitSec + FIT_EPOCH_UNIX) * 1000).toISOString(), superseded });
   }
+  if (gpsSport === 'snowboard')
+    return await finishSnowboard({ sensors, file: fitFile, contentKey: contentHash, fromFile: true, onProgress, superseded });
   if (sensors.location.length < 30)
     throw new Error('This FIT has no usable GPS track, so it cannot be analyzed on its own. Attach it to a phone recording instead.');
   onProgress('detecting active window');
@@ -28278,7 +28286,7 @@ const LoamSki = (function () {
         },
       };
     }
-    return { markSkiDownloads, skiGpsDwells, skiGpsDay, SKI_DOWNLOAD_MIN_S, SKI_DOWNLOAD_MIN_GRADE_PCT, SKI_DOWNLOAD_MIN_STRAIGHT, SKI_DOWNLOAD_MAX_CV, SKI_DOWNLOAD_MAX_MPS, SKI_GPS_MOVING_MPS, SKI_GPS_ARRIVE_MPS, SKI_GPS_LOAD_LOOKBACK_S, SKI_GPS_BREAK_S, SKI_GPS_DWELL_M, SKI_GPS_RUN_MIN_DROP_M, SKI_GPS_PEAK_HOLD_S, SKI_GPS_PITCH_M, SKI_GPS_MAX_GAP_S, SKI_LIFT_SAME_M, SKI_RUN_SAME_M, SKI_RUN_SAME_LEN_FRAC };
+    return { markSkiDownloads, skiGpsDwells, skiGpsDay, skiGpsMotion, skiGpsHeartRate, SKI_DOWNLOAD_MIN_S, SKI_DOWNLOAD_MIN_GRADE_PCT, SKI_DOWNLOAD_MIN_STRAIGHT, SKI_DOWNLOAD_MAX_CV, SKI_DOWNLOAD_MAX_MPS, SKI_GPS_MOVING_MPS, SKI_GPS_ARRIVE_MPS, SKI_GPS_LOAD_LOOKBACK_S, SKI_GPS_BREAK_S, SKI_GPS_DWELL_M, SKI_GPS_RUN_MIN_DROP_M, SKI_GPS_PEAK_HOLD_S, SKI_GPS_PITCH_M, SKI_GPS_MAX_GAP_S, SKI_LIFT_SAME_M, SKI_RUN_SAME_M, SKI_RUN_SAME_LEN_FRAC };
   })();
 
   const { detectSkiLegs, skiLaps, skiBaseDrift } = SkiLapCycles;
@@ -29043,6 +29051,142 @@ const LoamSki = (function () {
   })();
   return { analyzeSkiDome, ...SkiLapCycles, ...SkiAgitation, ...SkiTurnRhythm, ...SkiEdgeLoad, ...SkiSessionReads, ...SkiGpsDay, ...SkiOutdoorRuns, ...SkiLinkedTurns, ...SkiPolePushes };
 })();
+
+/* ==== Snowboard session port: analyzer/sports/snowboard/run-count.js and session.js, verbatim ==== */
+const LoamSnowboard = (() => {
+const { skiAltitudeSeries, SKI_RUN_SPLIT_CLIMB_M, skiGpsMotion, skiGpsHeartRate, SKI_GPS_MAX_GAP_S } = LoamSki;
+/* A run starts when the rider last leaves this band under the top and ends when they first enter it
+   above the bottom. The barometer drifts by a few metres while a rider waits, so the highest reading
+   can be minutes before they set off. The drop is still top to bottom. */
+const SNOWBOARD_EDGE_BAND_M = 5;
+
+/* A recording that begins or ends within this long of a run's edge cut the run: the rider was still
+   descending, so its real top or bottom was not recorded. LiveSkiRuns settles for the same time. */
+const SNOWBOARD_SETTLE_S = 10;
+
+/* Alternating tops and bottoms, as indexes into `s`. A turning point stands once the altitude has come
+   back SKI_RUN_SPLIT_CLIMB_M from it; the last extreme of the recording is kept as it is. */
+function turningPoints(s) {
+  let hi = 0, lo = 0, dir = 0;
+  const out = [];
+  for (let i = 1; i < s.length; i++) {
+    if (s[i].alt > s[hi].alt) hi = i;
+    if (s[i].alt < s[lo].alt) lo = i;
+    if (dir >= 0 && s[hi].alt - s[i].alt >= SKI_RUN_SPLIT_CLIMB_M) {
+      out.push({ i: hi, top: true });
+      dir = -1; lo = i;
+    } else if (dir <= 0 && s[i].alt - s[lo].alt >= SKI_RUN_SPLIT_CLIMB_M) {
+      out.push({ i: lo, top: false });
+      dir = 1; hi = i;
+    }
+  }
+  if (dir) out.push(dir < 0 ? { i: lo, top: false } : { i: hi, top: true });
+  return out;
+}
+
+function runsOf(s) {
+  const pts = turningPoints(s);
+  const runs = [];
+  for (let k = 0; k + 1 < pts.length; k++) {
+    if (!pts[k].top) continue;
+    const a = pts[k].i, b = pts[k + 1].i;
+    const top = s[a].alt, bottom = s[b].alt;
+    let start = a, end = b;
+    for (let i = a; i <= b; i++) if (s[i].alt >= top - SNOWBOARD_EDGE_BAND_M) start = i;
+    for (let i = b; i >= start; i--) if (s[i].alt <= bottom + SNOWBOARD_EDGE_BAND_M) end = i;
+    const tStart = s[start].t, tEnd = s[end].t;
+    runs.push({ tStart, tEnd, dropM: top - bottom,
+      complete: tStart - s[0].t >= SNOWBOARD_SETTLE_S && s[s.length - 1].t - tEnd >= SNOWBOARD_SETTLE_S });
+  }
+  return runs;
+}
+
+/**
+ * `baro` rows `{ t, relativeAltitude }`, `location` rows `{ t, altitude }`, as the CSV parser returns
+ * them. The barometer is read when it has a usable series, GPS altitude otherwise, never a mix: the two
+ * have different zeros. Returns null when neither has one, so "no altitude" is not "no runs".
+ */
+function snowboardRuns({ baro = [], location = [] } = {}) {
+  let source = 'baro', series = skiAltitudeSeries(baro);
+  if (!series.length) {
+    source = 'gps';
+    series = skiAltitudeSeries((location || []).filter(Boolean).map(l => ({ t: l.t, alt: l.altitude })));
+  }
+  if (!series.length) return null;
+  const runs = runsOf(series);
+  const complete = runs.filter(r => r.complete).length;
+  return { source, runs, complete, partial: runs.length - complete,
+    verticalM: runs.reduce((n, r) => n + r.dropM, 0) };
+}
+
+/* Seconds between drawn points. The render is what the cache stores, and a day is ~10,000 fixes. */
+const SNOWBOARD_DRAW_S = 2;
+
+const thin = (rows) => {
+  let last = -Infinity;
+  return rows.filter(r => r.t - last >= SNOWBOARD_DRAW_S && ((last = r.t), true));
+};
+
+/* The route as pieces `{ run, points: [[lat, lon], ...] }`, `run` being a run's number or null between
+   runs. A hole in the GPS starts a new piece, so no line is drawn across ground nobody recorded. */
+function snowboardTrack(location, runs) {
+  const out = [];
+  let piece = null, prev = null, lastDrawn = -Infinity;
+  for (const r of location || []) {
+    if (!r || !Number.isFinite(r.latitude) || !Number.isFinite(r.longitude)) continue;
+    const at = runs.find(x => r.t >= x.tStart && r.t <= x.tEnd);
+    const run = at ? at.n : null, point = [r.latitude, r.longitude];
+    const hole = !prev || r.t - prev.t > SKI_GPS_MAX_GAP_S;
+    if (hole || piece.run !== run) {
+      /* A change of run is not a hole: the new piece starts where the old one ended. */
+      if (!hole) piece.points.push(point);
+      piece = { run, points: [point] };
+      out.push(piece);
+      lastDrawn = r.t;
+    } else if (r.t - lastDrawn >= SNOWBOARD_DRAW_S) { piece.points.push(point); lastDrawn = r.t; }
+    prev = r;
+  }
+  return out.filter(p => p.points.length > 1);
+}
+
+/**
+ * `sensors` as the CSV parser returns them. Null when there is no altitude to read runs from, which is
+ * not the same as a session with no runs in it.
+ */
+function snowboardSession({ baro, location, heartRate } = {}) {
+  const read = snowboardRuns({ baro, location });
+  if (!read) return null;
+  const fixes = (location || []).filter(r => r && Number.isFinite(r.t));
+  const beats = (heartRate || []).filter(r => r && Number.isFinite(r.t) && r.bpm > 0);
+  const runs = read.runs.map((r, i) => {
+    const peak = skiGpsMotion(fixes.filter(f => f.t >= r.tStart && f.t <= r.tEnd), []).peakSpeed;
+    return { n: i + 1, tStart: r.tStart, tEnd: r.tEnd, durationS: r.tEnd - r.tStart, dropM: r.dropM,
+      complete: r.complete, topSpeedMps: peak > 0 ? peak : null,
+      hr: skiGpsHeartRate(beats, r.tStart, r.tEnd) };
+  });
+  const speeds = runs.map(r => r.topSpeedMps).filter(Number.isFinite);
+  const inRuns = beats.filter(b => runs.some(r => b.t >= r.tStart && b.t <= r.tEnd));
+  const altitude = read.source === 'baro' ? baro
+    : fixes.map(f => ({ t: f.t, alt: f.altitude }));
+  return {
+    summary: {
+      runs: read.complete, partial: read.partial, verticalM: read.verticalM,
+      longestM: runs.reduce((m, r) => Math.max(m, r.dropM), 0),
+      runS: runs.reduce((n, r) => n + r.durationS, 0),
+      topSpeedMps: speeds.length ? Math.max(...speeds) : null,
+      hrAvg: inRuns.length ? Math.round(inRuns.reduce((n, b) => n + b.bpm, 0) / inRuns.length) : null,
+    },
+    source: read.source, runs,
+    /* The series the runs were counted in, so the picture and the table cannot disagree. */
+    profile: thin(skiAltitudeSeries(altitude)).map(p => ({ t: p.t, alt: p.alt, frag: p.frag })),
+    track: snowboardTrack(fixes, runs),
+    hr: thin(beats).map(b => ({ t: b.t, bpm: b.bpm })),
+  };
+}
+return { snowboardRuns, snowboardSession, snowboardTrack };
+})();
+/* ==== End snowboard session port ==== */
+
 
 /* ===== Training plan: history, scaffold and coach =========================== *
  * Ported verbatim from analyzer/core/training/, pinned by analyzer/core/training/drift.test.js
@@ -31317,6 +31461,11 @@ async function analyze(files) {
         contentKey: contentHash || sensorFile.name, cacheKey, file: sensorFile, superseded,
         recordedAt: phoneStartUTC ? phoneStartUTC.toISOString() : null });
     }
+    /* SNOWBOARDING: declared only, like skiing, and for the same reason. Read from altitude over the
+       whole recording, so it needs neither a ride window nor a still moment to calibrate from. Awaited, so a
+       recording with no altitude reaches this function's own error page. */
+    if (normalizeSport(userSport) === 'snowboard')
+      return await finishSnowboard({ sensors, file: sensorFile, contentKey: contentHash, cacheKey, onProgress, superseded });
     /* A ROWING MACHINE: declared only. It is read from the recording's whole span, with or without
        GPS, because nothing in it needs a position. On Auto an erg session has no GPS and goes to the
        stationary detectors, which read it as a lift; that is issue #592 and is not changed here.
@@ -41139,6 +41288,123 @@ function drawSkiHr(sig, legs) {
     shapes: skiLegShapes(legs), showlegend: false, hovermode: 'x',
   }, { displayModeBar: false, responsive: true });
 }
+/* ========== Snowboarding ==========
+   A declared snowboard session, in the indoor-ski host (one is ever on screen). Runs, vertical, speed,
+   route and heart rate, and nothing about technique. No coach panel: there is no snowboard prompt, and
+   the fallback one coaches a mountain biker. */
+async function finishSnowboard({ sensors, file, contentKey, cacheKey = null, fromFile = false, onProgress, superseded }) {
+  onProgress('reading a snowboard session');
+  const read = LoamSnowboard.snowboardSession(sensors);
+  if (!read) throw new Error('No barometer and no GPS altitude in this recording, so its snowboard runs cannot be read. Check that Location and Motion & Fitness are on for Loam before the next session.');
+  const D = { sport: 'snowboarding', snowboard: read, fromFile, spanS: sensorsSampledSeconds(sensors),
+    title: file && file.name, key: nativeRecordingKey(contentKey || (file && file.name)) };
+  if (superseded()) return;
+  await loadingDraw(onProgress); if (superseded()) return;
+  hideAllSections(); hide('loading'); hide('results'); show('skiResults');
+  if (cacheKey) { putCachedAnalysis(cacheKey, 'snowboarding', D); setViewHash('#/ride/' + encodeURIComponent(cacheKey)); }
+  renderSnowboard(D);
+  const n = read.summary.runs;
+  setStatus(loamT(n === 1 ? 'Snowboard session loaded (1 run)' : 'Snowboard session loaded ({runs} runs)', { runs: n }), true);
+}
+
+let _snowboardMap = null;
+function renderSnowboard(D) {
+  _lastRender = { fn: renderSnowboard, D };
+  applyPalette('snowboarding');
+  { const cl = document.getElementById('calibStrategyLabel'); if (cl) cl.classList.add('hidden'); }
+  const el = document.getElementById('skiResults');
+  if (!el) return;
+  if (_snowboardMap) { _snowboardMap.remove(); _snowboardMap = null; }
+  const T = loamT, R = D.snowboard, s = R.summary, runs = R.runs;
+  const hasHr = s.hrAvg != null, hasSpeed = s.topSpeedMps != null, hasTrack = R.track.length > 0;
+  const tile = (v, l, sub) => `<div><div class="stile-v">${v}</div><div class="stile-l">${l}</div>${sub ? `<div class="stile-l ski-dim">${sub}</div>` : ''}</div>`;
+  const tiles = [
+    tile(s.runs, T('runs'), s.partial ? T('+ {k} cut off by the recording', { k: s.partial }) : ''),
+    tile(U.elev(s.verticalM), T('vertical down')),
+    runs.length ? tile(U.elev(s.longestM), T('longest descent')) : '',
+    runs.length ? tile(fmtDuration(s.runS), T('time on runs'), T('stops included')) : '',
+    hasSpeed ? tile(U.speed(s.topSpeedMps), T('top speed'), T('held 3 s')) : '',
+    hasHr ? tile(s.hrAvg + ' bpm', T('average heart rate in runs')) : '',
+    D.spanS > 0 ? tile(fmtDuration(D.spanS), T('recorded')) : '',
+  ].filter(Boolean).join('');
+  const rows = runs.map(r => `<tr>
+      <td>${T('Run {n}', { n: r.n })}${r.complete ? '' : ` <span class="ski-dim">${T('cut off')}</span>`}</td>
+      <td>${fmtClockRounded(r.tStart)}</td>
+      <td>${fmtDuration(r.durationS)}</td>
+      <td>${U.elev(r.dropM)}</td>
+      ${hasSpeed ? `<td>${U.speed(r.topSpeedMps)}</td>` : ''}
+      ${hasHr ? `<td>${r.hr.avg != null ? r.hr.avg + ' / ' + r.hr.max : '—'}</td>` : ''}
+    </tr>`).join('');
+  const from = D.fromFile ? T('the altitude in the file') : R.source === 'baro' ? T('the barometer') : T('GPS altitude');
+  const section = (title, sub) => `<div class="section-title" style="margin-top:22px">${T(title)}${sub ? `<span class="subtitle">${sub}</span>` : ''}</div>`;
+  el.innerHTML = `
+    <div class="section-title"><span class="activity-title">${activityIcon('snowboard')}<span>${T('Snowboard')}</span></span> <span class="beta-badge">${T('EXPERIMENTAL')}</span></div>
+    ${leadNote(
+      T('<strong>No rider has checked this run count yet.</strong> Compare it with your own count of the day.'),
+      T('A run ends when you go {m} m back up, so stopping or sitting down does not split it. Runs are read from {from} alone: a gondola ridden down, a long staircase or the drive home counts as a run when it drops {m} m, and a climb that high inside a run splits it. Turns, edges, stance and switch riding are not read.', { m: LoamSki.SKI_RUN_SPLIT_CLIMB_M, from }),
+      'ski-caveat', T('How this is read'))}
+    <div class="stiles ski-stiles">${tiles}</div>
+    ${section('Run by run')}
+    <div class="panel"><div class="ski-scroll"><table class="ski-runs">
+      <thead><tr><th>${T('Run')}</th><th>${T('Started')}</th><th>${T('Time')}</th><th>${T('Vertical')}</th>${hasSpeed ? `<th>${T('Top speed')}</th>` : ''}${hasHr ? `<th>${T('HR avg / max')}</th>` : ''}</tr></thead>
+      <tbody>${rows || `<tr><td colspan="6" class="ski-dim">${T('No descent of {m} m or more in this recording.', { m: LoamSki.SKI_RUN_SPLIT_CLIMB_M })}</td></tr>`}</tbody>
+    </table></div></div>
+    ${section('Altitude', T('runs shaded'))}
+    <div class="panel"><div id="snowboardProfile" class="chart" style="height:${R.hr.length > 1 ? 380 : 260}px"></div></div>
+    ${hasTrack ? `${section('Route', T('runs in pink, everything else in white'))}
+    <div class="panel"><div id="snowboardMap" style="height:360px"></div></div>` : ''}`;
+  drawSnowboardProfile(D);
+  if (hasTrack) drawSnowboardMap(R.track);
+  setTimeout(decorateCardShares, 0);
+}
+
+function drawSnowboardProfile(D) {
+  const el = document.getElementById('snowboardProfile'), R = D.snowboard;
+  if (!el || typeof Plotly === 'undefined') return;
+  let floorM = Infinity;
+  for (const p of R.profile) if (p.alt < floorM) floorM = p.alt;
+  const x = [], y = [];
+  R.profile.forEach((p, i) => {
+    /* A new fragment is a hole in the altitude: break the line rather than draw a drop nobody measured. */
+    if (i && p.frag !== R.profile[i - 1].frag) { x.push(p.t / 60); y.push(null); }
+    x.push(p.t / 60); y.push(U.smallNum(p.alt - floorM));
+  });
+  const hr = R.hr.length > 1;
+  const traces = [{ x, y, type: 'scatter', mode: 'lines', connectgaps: false, line: { color: '#475569', width: 1.6 },
+    hovertemplate: loamT('{x} min<br>{y} {u} above the low point', { x: '%{x:.1f}', y: '%{y:.0f}', u: U.smallUnit() }) + '<extra></extra>' }];
+  if (hr) {
+    const hx = [], hy = [];
+    R.hr.forEach((p, i) => {
+      if (i && p.t - R.hr[i - 1].t > 30) { hx.push(p.t / 60); hy.push(null); }
+      hx.push(p.t / 60); hy.push(p.bpm);
+    });
+    traces.push({ x: hx, y: hy, yaxis: 'y2', type: 'scatter', mode: 'lines', connectgaps: false, line: { color: '#c14e2e', width: 1.4 },
+      hovertemplate: '%{x:.1f} min<br>%{y} bpm<extra></extra>' });
+  }
+  loamPlot(el, traces, {
+    margin: { l: 54, r: 12, t: 8, b: 54 },
+    xaxis: { title: loamT('minutes into the recording'), fixedrange: true, ...(hr ? { anchor: 'y2' } : {}) },
+    yaxis: { title: loamT('height ({u})', { u: U.smallUnit() }), fixedrange: true, ...(hr ? { domain: [0.42, 1] } : {}) },
+    ...(hr ? { yaxis2: { title: 'bpm', fixedrange: true, domain: [0, 0.34] } } : {}),
+    shapes: R.runs.map(r => ({ type: 'rect', xref: 'x', yref: 'paper', x0: r.tStart / 60, x1: r.tEnd / 60, y0: 0, y1: 1,
+      line: { width: 0 }, fillcolor: SKI_RUN_COLORS[0], opacity: r.complete ? 0.16 : 0.08, layer: 'below' })),
+    showlegend: false, hovermode: 'x',
+  }, { displayModeBar: false, responsive: true });
+}
+
+function drawSnowboardMap(track) {
+  if (typeof L === 'undefined') return;
+  _snowboardMap = L.map('snowboardMap');
+  addBasemap(_snowboardMap);
+  /* Runs last, so a lift line crossing a run does not hide it. */
+  for (const p of track.slice().sort((a, b) => (a.run != null) - (b.run != null))) {
+    L.polyline(p.points, { color: TRACK_CASING_COLOR, weight: TRACK_CASING_WEIGHT, opacity: 0.75, className: 'track-casing', interactive: false }).addTo(_snowboardMap);
+    const line = L.polyline(p.points, { color: p.run != null ? TRACK_SNOW_COLORS.descent : TRACK_SNOW_COLORS.lift, weight: TRACK_WEIGHT }).addTo(_snowboardMap);
+    if (p.run != null) line.bindTooltip(loamT('Run {n}', { n: p.run }), { sticky: true });
+  }
+  _snowboardMap.fitBounds(track.flatMap(p => p.points), { padding: [20, 20], maxZoom: 17 });
+}
+
 /* The INDOOR walk or run: declared, with no GPS (treadmill.js). It renders into a host of its own
    because the outdoor run view is built round a track -- map, splits, pace, best efforts, climbs --
    and would show a page of blanks. Every number here is a body read; the lead says what is absent. */
@@ -46560,6 +46826,31 @@ const LOAM_NB = {
   'Lift (ski lift)': 'Heis',
   'Open these tracks individually below.': 'Åpne disse sporene enkeltvis nedenfor.',
   'Nordic GPX tracks are supported. Select Cross-country ski if the file has no activity label.': 'GPX-spor for langrenn støttes. Velg Langrenn hvis filen ikke har en aktivitetsmerking.',
+  'Snowboard (test)': 'Snowboard (test)',
+  'snowboard day [activity]': 'snowboarddag',
+  'snowboard days [activity]': 'snowboarddager',
+  'the snowboard day [activity]': 'snowboarddagen',
+  'reading a snowboard session': 'leser en snowboardøkt',
+  'Snowboard session loaded (1 run)': 'Snowboardøkt lastet (1 nedkjøring)',
+  'Snowboard session loaded ({runs} runs)': 'Snowboardøkt lastet ({runs} nedkjøringer)',
+  '+ {k} cut off by the recording': '+ {k} avkortet av opptaket',
+  'cut off': 'avkortet',
+  'top speed': 'toppfart',
+  'recorded': 'tatt opp',
+  'Route': 'Rute',
+  'time on runs': 'tid i nedkjøringer',
+  'stops included': 'stopp medregnet',
+  'average heart rate in runs': 'snittpuls i nedkjøringer',
+  'the altitude in the file': 'høyden i filen',
+  'the barometer': 'barometeret',
+  'GPS altitude': 'GPS-høyden',
+  'runs shaded': 'nedkjøringer skyggelagt',
+  'runs in pink, everything else in white': 'nedkjøringer i rosa, alt annet i hvitt',
+  'height ({u})': 'høyde ({u})',
+  'No descent of {m} m or more in this recording.': 'Ingen nedkjøring på {m} m eller mer i dette opptaket.',
+  '<strong>No rider has checked this run count yet.</strong> Compare it with your own count of the day.': '<strong>Ingen kjører har kontrollert dette antallet nedkjøringer ennå.</strong> Sammenlign det med din egen telling av dagen.',
+  'A run ends when you go {m} m back up, so stopping or sitting down does not split it. Runs are read from {from} alone: a gondola ridden down, a long staircase or the drive home counts as a run when it drops {m} m, and a climb that high inside a run splits it. Turns, edges, stance and switch riding are not read.': 'En nedkjøring slutter når du har kommet {m} m opp igjen, så stopp og sittepauser deler den ikke. Nedkjøringene leses bare fra {from}: en gondoltur ned, en lang trapp eller kjøreturen hjem teller som en nedkjøring når den går {m} m ned, og en så høy stigning midt i en nedkjøring deler den. Svinger, kanter, fotstilling og switch leses ikke.',
+  'No barometer and no GPS altitude in this recording, so its snowboard runs cannot be read. Check that Location and Motion & Fitness are on for Loam before the next session.': 'Opptaket har verken barometer eller GPS-høyde, så nedkjøringene på snowboard kan ikke leses. Sjekk at Posisjon og Bevegelse og kondisjon er slått på for Loam før neste økt.',
   'Cross-country ski (beta)': 'Langrenn (beta)',
   'Cross-country ski': 'Langrenn',
   'ski session [activity]': 'skiøkt',
@@ -69666,6 +69957,11 @@ function renderCachedAnalysis(cached) {
     return;
   }
   if (d && d.nordic) { renderNordic(d); return; }
+  if (d && d.snowboard) {
+    hideAllSections(); hide('results'); show('skiResults');
+    renderSnowboard(d);
+    return;
+  }
   if (d && d.gpsOnly) { renderAllGps(d); return; }
   /* Route to the road renderer only when the cached data actually carries the power-pipeline fields
      (session/metrics/mmp). A phone recording merely tagged 'road' (Road picked, or LOAM_SPORT=road
@@ -70933,7 +71229,7 @@ function chooseOriginalSessionFile() {
 }
 function sessionSportLabel(sport) {
   return loamT(({ mtb: 'Mountain biking', emtb: 'Electric mountain biking', road: 'Road cycling',
-    running: 'Running', run: 'Running', walking: 'Walking', walk: 'Walking', skiing: 'Skiing', xcski: 'Cross-country ski', nordic: 'Cross-country ski',
+    running: 'Running', run: 'Running', walking: 'Walking', walk: 'Walking', skiing: 'Skiing', snowboarding: 'Snowboard', xcski: 'Cross-country ski', nordic: 'Cross-country ski',
     golf: 'Golf', strength: 'Weightlifting', weightlifting: 'Weightlifting', swimming: 'Swimming' })[sport] || sportLex(sport).activity);
 }
 function sessionListTitle(r) {
@@ -71148,7 +71444,7 @@ const LOAM_VERSION = '1.5.0';
    literal in the render, because it was hardcoded to 'August 2026' and would have gone stale
    silently at the next release: a version bump and a date that disagree is worse than no date. */
 const LOAM_RELEASED = 'September 2026';
-const LOAM_BUILD = '9f97d7e03 · 2026-12-26';
+const LOAM_BUILD = '74ac67e29 · 2026-12-26';
 const LOAM_WHATS_NEW = [
   { h: 'New', items: [
     /* 1.5 leads each section; what follows is earlier releases, kept because this sheet is the only
