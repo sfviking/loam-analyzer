@@ -1921,6 +1921,9 @@
     text-transform: uppercase; color: var(--text-muted);
     border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--surface); z-index: 1;
   }
+  .corner-ledger .ledger-sequence {
+    padding: 6px 16px; background: var(--surface-2); color: var(--text-dim); font-size: 12px;
+  }
   .corner-ledger .ledger-row { border-bottom: 1px solid var(--surface-2); cursor: pointer; }
   .corner-ledger .ledger-row:last-child { border-bottom: 0; }
   .corner-ledger .ledger-row:hover, .corner-ledger .ledger-row.highlight { background: var(--surface-2); }
@@ -5876,7 +5879,7 @@ function imuRateWarning(hz, sport) {
 }
 
 /* ========== Calibration & rotation ========== */
-function findCalibrationWindow(gravityRows, accelRows, rideStart, rideEnd, strategy, locationRows, rateHz) {
+function findCalibrationWindow(gravityRows, accelRows, rideStart, rideEnd, strategy, locationRows, rateHz, recoverFinalMount = false) {
   /* The still window is 20 SECONDS, and it used to be 2000 SAMPLES -- identical at 100 Hz and not at
      anything else, so a 25 Hz recording searched an 80-second window while reporting a 20-second one.
      `rateHz` is the recording's own measured rate (nominalImuRateHz); omitted, it is the 100 this was
@@ -5927,8 +5930,9 @@ function findCalibrationWindow(gravityRows, accelRows, rideStart, rideEnd, strat
   } else {
     still = findCalibWithWindow(gravityRows, accelRows, rideStart, rideEnd, winN, fs, strategy);
   }
-  if (still) return still;
-  return findMidrideCalibrationWindow(gravityRows, accelRows, locationRows, rideStart, rideEnd, fs);
+  if (!still) return findMidrideCalibrationWindow(gravityRows, accelRows, locationRows, rideStart, rideEnd, fs);
+  if (!recoverFinalMount || strategy !== 'preride') return still;
+  return findStationaryCalibrationWindow(gravityRows, accelRows, locationRows, rideStart, rideEnd, fs, still) || still;
 }
 
 /*
@@ -5940,6 +5944,12 @@ function findCalibrationWindow(gravityRows, accelRows, rideStart, rideEnd, strat
  * the reported 2026-09-15 recording at 39:06 without admitting its quieter but sideways rest stops.
  */
 function findMidrideCalibrationWindow(gravityRows, accelRows, locationRows, rideStart, rideEnd, rateHz) {
+  return findStationaryCalibrationWindow(gravityRows, accelRows, locationRows, rideStart, rideEnd, rateHz, null);
+}
+
+// With an existing reference, only a gross mismatch on a fixed mount justifies replacing it.
+// Prefer the quietest compatible stop before rollout, then the quietest one during the ride.
+function findStationaryCalibrationWindow(gravityRows, accelRows, locationRows, rideStart, rideEnd, rateHz, primary) {
   if (!Array.isArray(locationRows) || !locationRows.length
       || !Number.isFinite(rideStart) || !Number.isFinite(rideEnd)) return null;
   /* Same seconds-not-samples fix as above, and here it was not merely wrong but self-cancelling: the
@@ -5949,8 +5959,7 @@ function findMidrideCalibrationWindow(gravityRows, accelRows, locationRows, ride
   const winSec = 8, winN = winSec * fs;
   const maxSigma = 0.20;       // CalibrationStillness.maxSigma in the native capture app.
   const maxGpsSpeed = 0.30;    // Stationary GPS jitter, well below the 1 m/s walking threshold.
-  const maxLateralDeg = 12;    // CALIB_POSE_LATERAL_DEG, which protects turn-side attribution.
-  const maxTotalDeg = 40;      // CALIB_POSE_TOTAL_DEG backstop for a grossly different mount pose.
+  const minAlignment = Math.cos(CALIB_POSE_LATERAL_DEG * Math.PI / 180);
   if (accelRows.length <= winN) return null;
 
   // The riding sum is identical for every candidate. Preserve its original addition order;
@@ -5971,11 +5980,23 @@ function findMidrideCalibrationWindow(gravityRows, accelRows, locationRows, ride
     }
     return lo;
   };
+  if (primary) {
+    if (!ordered) return null;
+    const rows = gravityRows.slice(bound(primary.start, false), bound(primary.end, true));
+    if (!rows.length) return null;
+    const { R } = calibrationRotation(rows, primary.start, primary.end);
+    const axes = poseMismatchAxes([ridingGravity], R, rideStart, rideEnd);
+    if (!axes || !(axes.totalDeg >= CALIB_POSE_TOTAL_DEG)) return null;
+  }
   let chosen = null;
   for (let i = 0; i + winN < accelRows.length; i += fs) {
     const t0 = accelRows[i].t, t1 = accelRows[i + winN].t;
+    const pre = primary && t1 <= rideStart - 1;
     if (!Number.isFinite(t0) || !Number.isFinite(t1)
-        || t0 < rideStart || t1 > rideEnd || Math.abs((t1 - t0) - winSec) > 0.25) continue;
+        || (!pre && t0 < rideStart) || t1 > rideEnd || Math.abs((t1 - t0) - winSec) > 0.25) continue;
+    // A phone mounted halfway through the primary window can have a usable tail.
+    if (pre && primary.strategy === 'preride' && t0 <= primary.start) continue;
+    if (!pre && chosen && chosen.strategy === 'preride') break;
 
     let sum = 0, sumSq = 0;
     for (let j = i; j < i + winN; j++) {
@@ -5984,7 +6005,7 @@ function findMidrideCalibrationWindow(gravityRows, accelRows, locationRows, ride
     }
     const mean = sum / winN;
     const std = Math.sqrt(Math.max(0, sumSq / winN - mean * mean));
-    if (std > maxSigma || (chosen && std >= chosen.noise)) continue;
+    if (!(std <= maxSigma) || (chosen && std >= chosen.noise)) continue;
 
     const gps = locationRows.filter(r => Number.isFinite(r.t) && Number.isFinite(r.speed)
       && r.t >= t0 && r.t <= t1);
@@ -5994,15 +6015,25 @@ function findMidrideCalibrationWindow(gravityRows, accelRows, locationRows, ride
     try {
       const windowGravity = ordered ? gravityRows.slice(bound(t0, false), bound(t1, true)) : gravityRows;
       const { R } = calibrationRotation(windowGravity, t0, t1);
+      // GPS can be stationary and |accel| nearly constant while the rider turns the phone.
+      // -R[1] is the window's mean gravity direction in the phone frame.
+      if (primary && (windowGravity[0].t > t0 + 0.25 || windowGravity[windowGravity.length - 1].t < t1 - 0.25
+          || windowGravity.some((r, j) => {
+            if (j && r.t - windowGravity[j - 1].t > 0.25) return true;
+            const dot = -(R[1][0] * r.x + R[1][1] * r.y + R[1][2] * r.z);
+            return !(dot / Math.hypot(r.x, r.y, r.z) > minAlignment);
+          }))) continue;
       const axes = poseMismatchAxes([ridingGravity], R, rideStart, rideEnd);
-      if (!axes || Math.abs(axes.lateralDeg) >= maxLateralDeg || axes.totalDeg >= maxTotalDeg) continue;
+      if (!axes || !(Math.abs(axes.lateralDeg) < CALIB_POSE_LATERAL_DEG && axes.totalDeg < CALIB_POSE_TOTAL_DEG)) continue;
     } catch (_) {
       continue;
     }
-    if (!chosen || std < chosen.noise) chosen = { start: t0, end: t1, noise: std, strategy: 'midride' };
+    chosen = { start: t0, end: t1, noise: std, strategy: pre ? 'preride' : 'midride' };
   }
+  if (primary && chosen) chosen.recovered = true;
   return chosen;
 }
+
 function findCalibWithWindow(gravityRows, accelRows, rideStart, rideEnd, winN, fs, strategy) {
   const accMag = accelRows.map(r => Math.hypot(r.x, r.y, r.z));
   const cands = [];
@@ -6350,10 +6381,11 @@ function turnSidesUnreliable(axes) {
    calibWin -- the same reason renderCalibNotice recomputes, so a ride replayed from the analysis
    cache (or analyzed before this shipped) is judged exactly as a fresh one is. */
 function bodyFrameMoved(D) { return !!(D && D.calibWin && D.calibWin.mountShift); }
-/* A shifted mount invalidates a single-frame lean measurement even when the whole-ride lateral
-   mean happens to cancel out. Preserve the detected events and speed, withhold their lean. */
+/* Preserve the events and speed. Neither a shifted mount nor a replacement reference
+   supports lean comparisons, even when the average lateral mismatch is small. */
 function confidenceScopedRide(D) {
-  return bodyFrameMoved(D) ? { ...D, turns: (D.turns || []).map(T => ({ ...T, leanDelta: null })) } : D;
+  if (!bodyFrameMoved(D) && !D?.calibWin?.recovered) return D;
+  return { ...D, turns: (D.turns || []).map(T => ({ ...T, leanDelta: null })) };
 }
 /* The phone's freefall airtimes are WITHHELD on a ski day: on the first ski day graded against a
    count (Northstar 2026-11-27, owner: none, then "maybe a couple of tiny bumps") it found 7, all on
@@ -11847,12 +11879,15 @@ function openSegmentPage(r, D, focusN, landing) {
   const label = runTitle(D, r);
   const m = r.metrics || {};
   document.getElementById('segTitle').textContent = label;
-  document.getElementById('segSub').textContent =
-    `${turns.length} turn${turns.length === 1 ? '' : 's'} · worst scrubbers first · the map shows the turns listed below · hover a row to light it up`;
+  const skiing = isSkiSport(D.sport);
+  document.getElementById('segSub').textContent = skiing
+    ? loamT('{n} linked turns', { n: turns.length })
+    : `${turns.length} turn${turns.length === 1 ? '' : 's'} · worst scrubbers first · the map shows the turns listed below · hover a row to light it up`;
   const chips = [
     { l: 'Time', v: fmtDuration(m.duration) },
     { l: 'Top speed', v: U.speed(m.maxSpeed) },
-    { l: 'Turns', v: String(m.nTurns != null ? m.nTurns : turns.length), s: m.leftTurns != null ? `${m.leftTurns}L · ${m.rightTurns}R` : '' },
+    { l: skiing ? loamT('Linked turns') : 'Turns', v: String(m.nTurns ?? turns.length),
+      s: m.leftTurns != null ? `${m.leftTurns}${loamT('L')} · ${m.rightTurns}${loamT('R')}` : '' },
     { l: 'Drop', v: m.drop != null ? U.elev(m.drop) : '—' },
     { l: 'Distance', v: U.dist(m.distance) },
   ];
@@ -14059,6 +14094,8 @@ function formReplayWarning(D, turn) {
   const lateral = axes ? Math.abs(axes.lateralDeg) : Math.abs(c.poseLateralDeg);
   if (lateral >= CALIB_POSE_LATERAL_DEG || total >= CALIB_POSE_TOTAL_DEG)
     return 'Calibration is uncertain. Treat this animation as approximate; lean comparisons are unavailable.';
+  if (c.recovered)
+    return 'Calibrated during an 8-second stop. Approximate replay. Lean comparisons are unavailable.';
   if (c.strategy === 'riding' || c.strategy === 'borrowed')
     return 'Experimental calibration. Treat this animation as approximate; lean comparisons are unavailable.';
   if (turn && formTurnRollRange(D, turn) > 65)
@@ -18425,7 +18462,7 @@ function effortPRHeadline(read) {
 const DB_NAME = 'loam-library';
 const DB_VERSION = 6;  // v6: analysis byte sizes indexed so eviction never deserializes render payloads
 // v17: lossless Float64 storage; old pages must not treat packed buffers as sensor rows.
-const ANALYSIS_CACHE_VERSION = 53;  // v53: a session the watch or the step count says was not a lift is no longer read as one. v52: replay yaw, rowing HR, golf plane, vehicle cadence and live Levo analysis. v51: recount slow bench descents and drop empty programmed bench restarts.  v50: a Levo speed sample up to 3 s before takeoff (its measured poll cycle is 2.4-2.8 s) gives an estimated jump distance, so a ride cached under v49 would reopen with those jumps blank.  v49: estimated jump distances from recorded pre-takeoff bike speed; reanalyze older rides.  v48: per-set program loads and explicit cleared recorded loads. Bump to invalidate cached analyses when analyze() output or algorithms change (v2: GPS+IMU fused turn speed; v3: store R + wrist for Form Replay; v4: jumps dedup + summary, phone/watch airtime detection; v5: roll unwrap + lean plausibility gate; v6: D.sport on MTB render drives runs-table columns; v7: re-save descents with the segment approach lead-in so an existing segment's start can be dragged up-trail after a plain re-drop, no cache-busting needed; v8: strength rep counter drops the trailing re-rack + cadence-relative un-rack gate (curls 17->15), animated curl Spotter Cam pose, Dips/Other lift labels; v9: cache is keyed off the ride record's stored analysisKey, not the bare dedupKey, so calibrated/sported entries are actually re-openable again; oversized renders are skipped and the store is byte-bounded so a multi-hour ride can no longer blow the quota; v10: imuRateHz sample-rate guard carried on every render payload; v11: golf Good / Mishit taps attach in an asymmetric post-impact window assigned once per session, and the summary carries the good-vs-rest split, so an already-opened range session has to recompute rather than reopening a summary that predates the quality read; v12: phone freefall detection now runs on FIT rides too and attaches a measured landing g to each FIT jump, and the summary carries maxJumpDist / nBigJumps, so a cached ride re-opened from before this has jumps with no landing column and a hero card that cannot show a distance; v13: three analysis-time changes shipped without a bump -- ground-covered distance / driftDistance in computeRunSummary (#488), the crop and its stored context (#492: a cached ride never got the crop bar), and session-control marks kept out of descent labels (#483) -- plus the FIT chart's motor-power trace; v14: the cached copy is PROJECTED (cacheableRender) -- raw accel/gyro dropped and the wrist/AirPods rows cut to the two fields a render reads -- so a medium ride now fits under the entry cap instead of being recomputed on every open; and a golf entry stored before this has no sensors at all, so its truncation notice, its recording-quality panel and its pelvis card would go on answering from channels that are not there; v15: the indoor ski render carries the smoothed barometric `profile` its two charts are drawn from, so a ski session cached before this re-opens with no series to draw -- same shape as v12's jumps with no landing column; v16: the indoor ski render carries the per-leg edge changes, load, steps, activity and heart rate, the lap anatomy, and the `signals` its six further charts draw, so a session cached under v15 would reopen with every new surface blank; v18: a bike ride's render carries `pedalCad`, the AirPods pedaling cadence, which the projected cache cannot re-derive because it keeps only the AirPods' t and yaw; v19: a foot session's summary carries `sessionDistance` / `outsideDistance`, the whole-recording distance the Distance tile now leads with, so a run cached before this would reopen on the run-window figure that disagreed with the coach and Strava; v20: a run's oscillation is read from the AirPods when worn and from running windows only, and the summary carries `oscSource`, so a run cached before this would reopen on the phone's bounce under a head-bob caption; v21: compact jump-force and experimental wrist/torso replay signals (`replay`), which the projected cache cannot re-derive; v22: `calibWin.mountShift` names the instant by change-point rather than by largest angle, so a ride cached before this would reopen quoting the old, wrong time; v23: an MTB summary carries `outsideDistance`, the ground outside the ride window the Distance tile now names, so a ride cached before this would reopen without the line; v24: a set tapped Bench is counted under the bench rep profile and every wrist set carries pauseS / forearmDeg, so a lift session cached under v23 would reopen on the squat profile's count -- 7 / 3 / 2 / 2 against 16 / 8 / 5 / 10 on the session the profile was graded on -- with no Forearm column; the owner's own session was that cached entry; v25: a walk's render and library row carry `brisk`, its minutes at 100+ / 130+ spm, so a walk cached under v24 would reopen with no Brisk tile and stay out of the week's tally; v26: `calibWin.mountShift` is withheld when the pose comes back across the split (posture, not a move), so a strap-pocket ride cached before this would reopen with every turn's lean withheld and turn replay off; v27: the strength counters read the wrist's vertical axis the right way up (upAccelMps2) and every set carries `repThighDeg`, so a lift cached under v26 would reopen on the inverted count -- the walk-out counted as rep 1 on the 2026-10-25 ATG squat -- with the Spotter Cam drawing bar travel instead of the thigh; v28: a tapped squat set is counted under the hands-on-the-bar ceiling and the slow second pass (#1173), which shipped without a bump, so a lift session opened before the update would reopen on its v27 count -- on the owner's 2026-10-29 session, the walk back to the rack drawn as set 8's rep 2 in the Spotter Cam and the set's real first rep missing. analyzer/sports/strength/cache-version.test.js now fails when the saved-lift code changes without one; v29: completed-set rep corrections from watch annotations are authoritative manual counts in the saved analysis; v30: watch-authored set weights reach saved analysis, cards, volume and history; v31: "Clean and jerk" is a lift label; v32: a rowing session saved before the stroke replay carries no `stroke`, so it reopened with no animation, no stroke tiles and a coach given no stroke -- owner, 2026-11-10: "I don't see animation"; v33: a phone-cadence run's segment and climb cadence use the headline's gate (conf > 0.15 and moving) and its walked stretches are read in the walk band, so a run cached before this would reopen with noise windows in its climb cadence and the harmonic on its walk breaks; v35: a rowing session's stroke replay takes its catch from the machine's monitor when it was connected, and otherwise from where the hands linger read as the catch rather than the finish, so a session cached before this would reopen drawn back to front with its arm reads inverted -- 84% / 100% (arms early) against 0% / 8% (taught order) on the 2026-11-19 session; v36: a rowing session with the monitor carries each stroke's metres, rate and pace and the 500 m splits the piece chart and splits table draw from, so one cached before this would reopen without them; v37: a Miss tapped in the rest after End set is attached to the set that just ended rather than dropped, so a lift session cached before this would reopen with that set's miss missing; v38: a rowing session with the monitor carries the force ratio, the stroke-to-stroke work change and what the monitor was set to, so one cached before this would reopen without those tiles; v39: a tapped squat's slow second pass keeps a cycle only if its drive held (WRIST_SLOW_CONFIRM_S), so a lift session cached before this would reopen counting the walk back to the rack as a rep -- 4 against 3 on set 2 of the owner's 2026-11-23 session; v40: a phone ski day's runs and vertical come from skiGpsDay, so one cached before this would reopen on grade-segment descents split at every stop and the elevation range as its vertical -- 10 descents and 650 m against 5 runs and 2,615 m on the 2026-11-27 Flumserberg day; v41: a phone ski day carries `skiLinked`, its linked-turn read, which needs the gyroscope the projected cache drops, so a day cached before this would reopen without it; v42: that read carries the load through the linked turns (`load`), from the accelerometer the cache also drops; v43: and every sequence of the day with its turns (`sequences`), which the Form Replay plays, so a day cached under v42 would reopen with no sequence to replay; v44: it counts the linked turns by side (`leftTurns` / `rightTurns`), which the ski day's Linked turns tile and the runs table's L/R column print, so a day cached under v43 would reopen with no sides; v45: with a watch, a skating stride of a push-off is no longer a linked turn (108 against 101 on the owner's 2026-11-28 day) and the read carries each start and its gate splits (`starts`, `courses`), from the wrist rotation rate the cache drops, so a day cached under v44 would reopen counting the strides and with no starts; v46: a push-off broken by a glide gives one start of its run, not two compared with each other as a course; v47: a push-off broken by a glide is timed from its first push, so a day cached under v46 would reopen with that start timed from its second half and every comparison with it shifted)
+const ANALYSIS_CACHE_VERSION = 55;  // v55: replace cached MTB corners on ski days with linked turns. v54: retry gross MTB Final mount mismatches against verified stops. v53: a session the watch or the step count says was not a lift is no longer read as one. v52: replay yaw, rowing HR, golf plane, vehicle cadence and live Levo analysis. v51: recount slow bench descents and drop empty programmed bench restarts.  v50: a Levo speed sample up to 3 s before takeoff (its measured poll cycle is 2.4-2.8 s) gives an estimated jump distance, so a ride cached under v49 would reopen with those jumps blank.  v49: estimated jump distances from recorded pre-takeoff bike speed; reanalyze older rides.  v48: per-set program loads and explicit cleared recorded loads. Bump to invalidate cached analyses when analyze() output or algorithms change (v2: GPS+IMU fused turn speed; v3: store R + wrist for Form Replay; v4: jumps dedup + summary, phone/watch airtime detection; v5: roll unwrap + lean plausibility gate; v6: D.sport on MTB render drives runs-table columns; v7: re-save descents with the segment approach lead-in so an existing segment's start can be dragged up-trail after a plain re-drop, no cache-busting needed; v8: strength rep counter drops the trailing re-rack + cadence-relative un-rack gate (curls 17->15), animated curl Spotter Cam pose, Dips/Other lift labels; v9: cache is keyed off the ride record's stored analysisKey, not the bare dedupKey, so calibrated/sported entries are actually re-openable again; oversized renders are skipped and the store is byte-bounded so a multi-hour ride can no longer blow the quota; v10: imuRateHz sample-rate guard carried on every render payload; v11: golf Good / Mishit taps attach in an asymmetric post-impact window assigned once per session, and the summary carries the good-vs-rest split, so an already-opened range session has to recompute rather than reopening a summary that predates the quality read; v12: phone freefall detection now runs on FIT rides too and attaches a measured landing g to each FIT jump, and the summary carries maxJumpDist / nBigJumps, so a cached ride re-opened from before this has jumps with no landing column and a hero card that cannot show a distance; v13: three analysis-time changes shipped without a bump -- ground-covered distance / driftDistance in computeRunSummary (#488), the crop and its stored context (#492: a cached ride never got the crop bar), and session-control marks kept out of descent labels (#483) -- plus the FIT chart's motor-power trace; v14: the cached copy is PROJECTED (cacheableRender) -- raw accel/gyro dropped and the wrist/AirPods rows cut to the two fields a render reads -- so a medium ride now fits under the entry cap instead of being recomputed on every open; and a golf entry stored before this has no sensors at all, so its truncation notice, its recording-quality panel and its pelvis card would go on answering from channels that are not there; v15: the indoor ski render carries the smoothed barometric `profile` its two charts are drawn from, so a ski session cached before this re-opens with no series to draw -- same shape as v12's jumps with no landing column; v16: the indoor ski render carries the per-leg edge changes, load, steps, activity and heart rate, the lap anatomy, and the `signals` its six further charts draw, so a session cached under v15 would reopen with every new surface blank; v18: a bike ride's render carries `pedalCad`, the AirPods pedaling cadence, which the projected cache cannot re-derive because it keeps only the AirPods' t and yaw; v19: a foot session's summary carries `sessionDistance` / `outsideDistance`, the whole-recording distance the Distance tile now leads with, so a run cached before this would reopen on the run-window figure that disagreed with the coach and Strava; v20: a run's oscillation is read from the AirPods when worn and from running windows only, and the summary carries `oscSource`, so a run cached before this would reopen on the phone's bounce under a head-bob caption; v21: compact jump-force and experimental wrist/torso replay signals (`replay`), which the projected cache cannot re-derive; v22: `calibWin.mountShift` names the instant by change-point rather than by largest angle, so a ride cached before this would reopen quoting the old, wrong time; v23: an MTB summary carries `outsideDistance`, the ground outside the ride window the Distance tile now names, so a ride cached before this would reopen without the line; v24: a set tapped Bench is counted under the bench rep profile and every wrist set carries pauseS / forearmDeg, so a lift session cached under v23 would reopen on the squat profile's count -- 7 / 3 / 2 / 2 against 16 / 8 / 5 / 10 on the session the profile was graded on -- with no Forearm column; the owner's own session was that cached entry; v25: a walk's render and library row carry `brisk`, its minutes at 100+ / 130+ spm, so a walk cached under v24 would reopen with no Brisk tile and stay out of the week's tally; v26: `calibWin.mountShift` is withheld when the pose comes back across the split (posture, not a move), so a strap-pocket ride cached before this would reopen with every turn's lean withheld and turn replay off; v27: the strength counters read the wrist's vertical axis the right way up (upAccelMps2) and every set carries `repThighDeg`, so a lift cached under v26 would reopen on the inverted count -- the walk-out counted as rep 1 on the 2026-10-25 ATG squat -- with the Spotter Cam drawing bar travel instead of the thigh; v28: a tapped squat set is counted under the hands-on-the-bar ceiling and the slow second pass (#1173), which shipped without a bump, so a lift session opened before the update would reopen on its v27 count -- on the owner's 2026-10-29 session, the walk back to the rack drawn as set 8's rep 2 in the Spotter Cam and the set's real first rep missing. analyzer/sports/strength/cache-version.test.js now fails when the saved-lift code changes without one; v29: completed-set rep corrections from watch annotations are authoritative manual counts in the saved analysis; v30: watch-authored set weights reach saved analysis, cards, volume and history; v31: "Clean and jerk" is a lift label; v32: a rowing session saved before the stroke replay carries no `stroke`, so it reopened with no animation, no stroke tiles and a coach given no stroke -- owner, 2026-11-10: "I don't see animation"; v33: a phone-cadence run's segment and climb cadence use the headline's gate (conf > 0.15 and moving) and its walked stretches are read in the walk band, so a run cached before this would reopen with noise windows in its climb cadence and the harmonic on its walk breaks; v35: a rowing session's stroke replay takes its catch from the machine's monitor when it was connected, and otherwise from where the hands linger read as the catch rather than the finish, so a session cached before this would reopen drawn back to front with its arm reads inverted -- 84% / 100% (arms early) against 0% / 8% (taught order) on the 2026-11-19 session; v36: a rowing session with the monitor carries each stroke's metres, rate and pace and the 500 m splits the piece chart and splits table draw from, so one cached before this would reopen without them; v37: a Miss tapped in the rest after End set is attached to the set that just ended rather than dropped, so a lift session cached before this would reopen with that set's miss missing; v38: a rowing session with the monitor carries the force ratio, the stroke-to-stroke work change and what the monitor was set to, so one cached before this would reopen without those tiles; v39: a tapped squat's slow second pass keeps a cycle only if its drive held (WRIST_SLOW_CONFIRM_S), so a lift session cached before this would reopen counting the walk back to the rack as a rep -- 4 against 3 on set 2 of the owner's 2026-11-23 session; v40: a phone ski day's runs and vertical come from skiGpsDay, so one cached before this would reopen on grade-segment descents split at every stop and the elevation range as its vertical -- 10 descents and 650 m against 5 runs and 2,615 m on the 2026-11-27 Flumserberg day; v41: a phone ski day carries `skiLinked`, its linked-turn read, which needs the gyroscope the projected cache drops, so a day cached before this would reopen without it; v42: that read carries the load through the linked turns (`load`), from the accelerometer the cache also drops; v43: and every sequence of the day with its turns (`sequences`), which the Form Replay plays, so a day cached under v42 would reopen with no sequence to replay; v44: it counts the linked turns by side (`leftTurns` / `rightTurns`), which the ski day's Linked turns tile and the runs table's L/R column print, so a day cached under v43 would reopen with no sides; v45: with a watch, a skating stride of a push-off is no longer a linked turn (108 against 101 on the owner's 2026-11-28 day) and the read carries each start and its gate splits (`starts`, `courses`), from the wrist rotation rate the cache drops, so a day cached under v44 would reopen counting the strides and with no starts; v46: a push-off broken by a glide gives one start of its run, not two compared with each other as a course; v47: a push-off broken by a glide is timed from its first push, so a day cached under v46 would reopen with that start timed from its second half and every comparison with it shifted)
 // v34: reanalyze stored rides for live Levo telemetry and GX shift events.
 const ANALYSIS_CACHE_MAX = 25;     // keep the N most recently analyzed recordings; evict oldest (so the Library/switcher can re-open more rides without re-dropping the file)
 /* The analyses store holds the fully decoded render (sensors + derived series), which for a multi-hour
@@ -19631,6 +19668,28 @@ function makeGpsInterpSpeedAt(locRows, coverS) {
     return Math.min(tq - g[lo].t, g[hi].t - tq) <= coverS;
   };
   return at;
+}
+
+/* Replay keeps the linked peaks and boundaries, but the original lobes
+   also carry angular speed and heading. Both use hundredths of a second. */
+function skiLinkedTurnRows(linked, edges, speedAt, speedSource, rollAt) {
+  const byPeak = new Map(edges.map(e => [e.t, e]));
+  const speed = t => speedAt.covers(t) ? speedAt(t) : null;
+  const turns = [];
+  for (const [seq, q] of (linked?.sequences || []).entries()) for (const e of q.edges) {
+    const { peakRads, headingDeg, durS } = byPeak.get(e.t);
+    const sign = e.side === 'R' ? 1 : -1;
+    const vPeak = speed(e.t);
+    const rollDelta = rollAt(e.t) - rollAt(e.tStart);
+    turns.push({
+      n: turns.length + 1, skiSeq: seq, direction: e.side, tStart: e.tStart, tPeak: e.t, tEnd: e.tEnd,
+      duration: durS, peakRate: sign * peakRads * 180 / Math.PI,
+      headingChg: sign * headingDeg, leanDelta: Math.abs(rollDelta) <= 70 ? rollDelta : null,
+      vEntry: speed(e.tStart), vPeak, vExit: speed(e.tEnd), speedSource,
+      radius: vPeak > 0 ? vPeak / peakRads : NaN,
+    });
+  }
+  return turns;
 }
 
 function detectTurns(t, yawSeg, yawMetric, rollSmooth, rideStart, rideEnd, params, speedAt, speedSource) {
@@ -32065,9 +32124,12 @@ async function analyze(files) {
       throw new Error(`${sportLex(sport).activity} analysis reads turns and lean from the body frame, so it needs the gravity and gyroscope channels; this recording has neither.`);
 
     onProgress('finding calibration window');
+    // A single reference cannot repair a mount that shifted during the ride.
+    const mountShift = detectMountShift(sensors.gravity, ride.start, ride.end, mountShiftIsMoving(sensors.location));
     const calibWin = calibrationSource
       ? { ...calibrationSource.window, strategy: 'borrowed', sourceName: calibrationSource.name, sourceKey: calibrationSource.key }
-      : findCalibrationWindow(sensors.gravity, sensors.accel, ride.start, ride.end, calibStrategy, sensors.location, nominalImuRateHz(imuRateHz));
+      : findCalibrationWindow(sensors.gravity, sensors.accel, ride.start, ride.end, calibStrategy,
+                              sensors.location, nominalImuRateHz(imuRateHz), isMtbFamily(sport) && !mountShift);
     if (!calibWin) throw new Error('Could not find a still calibration window');
 
     onProgress('computing body-frame rotation');
@@ -32108,8 +32170,7 @@ async function analyze(files) {
        is itself an average over a ride that moved, which is the case this most needs to name, and
        `ridingPoseDriftDeg` only asks whether the two halves differ, not when or by how much.
        Surfaced in renderCalibNotice. */
-    calibWin.mountShift = detectMountShift(sensors.gravity, ride.start, ride.end,
-                                           mountShiftIsMoving(sensors.location));
+    calibWin.mountShift = mountShift;
 
     onProgress('rotating sensors to body frame');
     const gyroBody = applyRotation(R, sensors.gyro);
@@ -32119,7 +32180,7 @@ async function analyze(files) {
 
     onProgress('filtering signals');
     const yawSeg = filtfilt(yawRateRaw, FILTERS.LP_06);
-    const yawMetric = filtfilt(yawRateRaw, FILTERS.LP_20);
+    const yawMetric = isSkiSport(sport) ? null : filtfilt(yawRateRaw, FILTERS.LP_20);
     /* Unwrap roll before low-pass filtering. atan2 has a branch cut at +-180 deg; when the riding
        pose sits near it (a calibration pose far from the riding pose), vibration flips the raw
        sample between +179 and -179 and the filter averages the flips into meaningless mid-range
@@ -32210,8 +32271,6 @@ async function analyze(files) {
       speedAt = makeGpsInterpSpeedAt(sensors.location, TURN_SPEED_COVER_S); speedSource = 'gps';
     }
     const phoneMount = roadPhoneMount(sensorsFull, sport, storedRoadPhoneMount(cropKey));
-    const turns = mountScopedTurns(detectTurns(t, yawSeg, yawMetric, rollSmooth,
-                              ride.start, ride.end, TURN_PARAMS, speedAt, speedSource), phoneMount);
 
     let ridingJumps = [];
     let jumpDupsRemoved = 0;
@@ -32283,33 +32342,28 @@ async function analyze(files) {
        lift-served day. Flumserberg 2026-11-27 (5 runs by the skier): 10 descents and 650 m before,
        5 runs and 2,615 m after. See analyzer/sports/ski/outdoor-runs.js for why this splits on a
        climb and not on a detected lift. */
-    let skiRunSegments = null, skiDay = null, skiLinked = null, skiBestLoad = null;
+    let turns, skiSummary;
+    let skiRunSegments = null, skiLinked = null, skiBestLoad = null;
     if (isSkiSport(sport)) {
       LoamSki.markSkiDownloads(gradeSegments, sensors.location);
       const haveBaro = sensors.baro && sensors.baro.length > 10;
       const altRows = haveBaro
         ? sensors.baro.filter(r => r.t >= ride.start && r.t <= ride.end).map(r => ({ t: r.t, alt: r.relativeAltitude }))
         : sensors.location.filter(r => r.t >= ride.start && r.t <= ride.end && r.altitude != null).map(r => ({ t: r.t, alt: r.altitude }));
-      skiDay = LoamSki.skiRunsFromDescents(gradeSegments, altRows);
+      const skiDay = LoamSki.skiRunsFromDescents(gradeSegments, altRows);
       skiRunSegments = skiDay.runs.map(r => ({ dir: 'down', tStart: r.tStart, tEnd: r.tEnd, gradeAvg: r.gradeAvg,
         duration: (r.tEnd - r.tStart) - pausedOverlapS(ride.pausedSpans || [], r.tStart, r.tEnd) }));
-    }
-    const summary = summaryTurnsForSport(
-      computeSummary(sensors.location, sensors.baro, ride, turns, calibWin, ridingJumps, gradeSegments),
-      turns, sport);
-    /* Counted as the runs table will list them: a run that falls less than MIN_DESCENT_DROP_M is not
-       saved as a descent, so it is neither a run here nor any of the vertical. */
-    if (skiDay) {
+      // Count the same descents as the runs table.
       const counted = skiDay.runs.filter(r => r.drop != null && r.drop >= MIN_DESCENT_DROP_M);
       /* Distance is the runs alone, as the GPS-import ski header already reads it: the whole track
          also counts the lift rides (7.0 of 22.8 km on the Flumserberg day) and the skating and
          queueing between them. Measured along the track, like the summary's own distance. */
       const pathIn = (t0, t1) => mtbPathDistance(sensors.location.filter(r => r.t >= t0 && r.t <= t1),
         ride.pausedSpans || []).distance;
-      Object.assign(summary, { skiRuns: counted.length, skiLifts: skiDay.lifts,
+      skiSummary = { skiRuns: counted.length, skiLifts: skiDay.lifts,
         skiVertical: counted.reduce((n, r) => n + r.drop, 0),
         skiDistance: counted.reduce((n, r) => n + pathIn(r.tStart, r.tEnd), 0),
-        liftDistance: gradeSegments.filter(sg => sg.kind === 'lift').reduce((n, sg) => n + pathIn(sg.tStart, sg.tEnd), 0) });
+        liftDistance: gradeSegments.filter(sg => sg.kind === 'lift').reduce((n, sg) => n + pathIn(sg.tStart, sg.tEnd), 0) };
       /* The day read as linked turns, over the same counted runs the runs table numbers. Computed
          HERE because it needs the gyroscope, which the cached render drops (cacheableRender). */
       const yawV = LoamSki.skiYawAboutVertical(sensors.gyro || [], sensors.gravity || []);
@@ -32321,15 +32375,23 @@ async function analyze(files) {
          which the cached render drops too. No watch: no pushes, and the read is as it was. */
       const wristRows = (sensors.wrist || []).filter(r => r.t >= ride.start && r.t <= ride.end);
       const pushSeries = wristRows.length ? LoamSki.skiPushSeries(LoamSki.skiPolePushes(wristRows)) : [];
-      skiLinked = LoamSki.skiLinkedTurnsDay(
-        yawV.length ? LoamSki.skiEdgeChanges(yawV, ride.start, ride.end) : [], sensors.location || [], counted,
+      const edges = yawV.length ? LoamSki.skiEdgeChanges(yawV, ride.start, ride.end) : [];
+      skiLinked = LoamSki.skiLinkedTurnsDay(edges, sensors.location || [], counted,
         loadV.length ? (chains) => LoamSki.skiChainsLoad(loadV, chains) : null, LoamSki.skiPushWindows(pushSeries));
       if (skiLinked) {
         skiLinked.watch = wristRows.length > 0;
         skiLinked.starts = LoamSki.skiGateStarts(pushSeries, skiLinked.sequences, sensors.location || []);
         skiLinked.courses = LoamSki.skiGateCourses(skiLinked.starts);
       }
+      turns = skiLinkedTurnRows(skiLinked, edges, speedAt, speedSource, time => formInterp(t, rollSmooth, time));
+    } else {
+      turns = mountScopedTurns(detectTurns(t, yawSeg, yawMetric, rollSmooth,
+        ride.start, ride.end, TURN_PARAMS, speedAt, speedSource), phoneMount);
     }
+    const summary = summaryTurnsForSport(
+      computeSummary(sensors.location, sensors.baro, ride, turns, calibWin, ridingJumps, skiRunSegments || gradeSegments),
+      turns, sport);
+    if (skiSummary) Object.assign(summary, skiSummary);
 
     onProgress('saving to library');
     const saved = await saveRideToLibrary({
@@ -32340,7 +32402,7 @@ async function analyze(files) {
          that passes `turns`, and therefore the only one that stores mechanics at all. */
       turnSidesUnreliable: dTurnSidesUnreliable({ sensors, R, ride, calibWin }),
       skiRunSegments,
-      transportSpans: skiDay ? gradeSegments.filter(sg => sg.kind === 'lift' && sg.dir === 'down').map(sg => ({ t0: sg.tStart, t1: sg.tEnd })) : null,
+      transportSpans: skiRunSegments ? gradeSegments.filter(sg => sg.kind === 'lift' && sg.dir === 'down').map(sg => ({ t0: sg.tStart, t1: sg.tEnd })) : null,
     });
     /* Pedaling cadence from the AirPods, for a bike with no head unit reporting cadence: the watch is
        on a wrist that holds the bar, so the head is the one worn sensor that moves with the pedals.
@@ -45988,7 +46050,7 @@ function setupBorrowedCalibration(D) {
   const key = _currentRunKey;
   const win = D.calibWin;
   const source = { version: 1, key, name: String(D.title || key || ''), R: D.R,
-    window: win && { start: win.start, end: win.end, noise: win.noise, strategy: win.strategy } };
+    window: win && !win.recovered && { start: win.start, end: win.end, noise: win.noise, strategy: win.strategy } };
   save.textContent = loamT('Save still calibration for another ride');
   save.disabled = !validCalibrationSource(source);
   save.onclick = () => {
@@ -48730,8 +48792,11 @@ const LOAM_NB = {
   'Show every turn on the map and in the ledger, not just the ones that matter most':
     'Vis alle svinger på kartet og i listen, ikke bare de viktigste',
   'Show the first {n} turns': 'Vis de første {n} svingene',
-  '{shown} of {all} detected turns have entry speed above {speed}. Shown in time order. Speed changes describe the turn, not its quality.':
-    '{shown} av {all} registrerte svinger har inngangsfart over {speed}. Vist i tidsrekkefølge. Fartsendringer beskriver svingen, ikke kvaliteten.',
+  '{all} linked turns in time order. Speed changes describe the turn, not its quality.':
+    '{all} sammenhengende svinger i tidsrekkefølge. Fartsendringer beskriver svingen, ikke kvaliteten.',
+  'No linked turns in this interval.': 'Ingen sammenhengende svinger i dette tidsrommet.',
+  'At least {n} alternating turns at {speed} or faster at each apex.':
+    'Minst {n} svinger vekselvis til høyre og venstre med minst {speed} i hvert svingpunkt.',
   'Turn {n} left, kept {pct}% of entry speed':
     'Sving {n} venstre, beholdt {pct} % av farten inn',
   'Turn {n} right, kept {pct}% of entry speed':
@@ -50280,6 +50345,11 @@ const LOAM_NB = {
     'Tiden du hadde pause, og skjøten mellom to sammenslåtte opptak, er allerede trukket fra — dette er det som står igjen. Et hull betyr som regel at telefonen mistet sikten mot himmelen; et deksel eller en sekkelomme som blokkerer antennen er den vanlige årsaken.',
   'Calibrated from a still moment before you started': 'Kalibrert fra et stillestående øyeblikk før du startet',
   'Calibrated from a stationary pause during the activity': 'Kalibrert fra en stillestående pause under aktiviteten',
+  'Lean angles': 'Helningsvinkler',
+  'Calibrated during an 8-second stop. Approximate replay. Lean comparisons are unavailable.':
+    'Kalibrert under 8 sekunders pause. Omtrentlig avspilling uten sammenligning av helningsvinkler.',
+  'The original calibration differed from your riding position. Loam used an 8-second stop when the phone held steady, GPS showed near-zero speed and the phone’s angle matched the ride more closely. Treat the replay as approximate.':
+    'Den opprinnelige kalibreringen avvek fra sykkelstillingen din. Loam brukte en pause på 8 sekunder der telefonen lå i ro, GPS viste nær null fart og telefonens vinkel stemte bedre med turen. Avspillingen er omtrentlig.',
   'Calibrated from the ride itself, not from a still moment': 'Kalibrert fra selve turen, ikke fra et stillestående øyeblikk',
   'Calibrated from another ride: {name}': 'Kalibrert fra en annen tur: {name}',
   'No still moment before the activity, so calibration came from elsewhere in the recording':
@@ -51718,6 +51788,7 @@ const LOAM_NB = {
   '{s} s': '{s} s',
   'Linked': 'Sammenhengende',
   'Sequences': 'Serier',
+  'Sequence {n}': 'Serie {n}',
   'Longest': 'Lengste',
   'Spread': 'Spredning',
   'Size': 'Størrelse',
@@ -53989,6 +54060,7 @@ function recordingQuality(D) {
   if (calib) {
     const preride = calib.strategy === 'preride';
     const midride = calib.strategy === 'midride';
+    const trusted = (preride || midride) && !calib.recovered;
     /* `riding` is a third state, not a failure. The rider ASKED for the body frame to come from the
        ride itself -- it is what the Riding-pose strategy does -- so reporting it as "no still moment
        was found" would be describing a deliberate choice as a fault. It is not `ok` either: a riding
@@ -53999,7 +54071,7 @@ function recordingQuality(D) {
     const lat = axes && Number.isFinite(axes.lateralDeg) ? Math.abs(axes.lateralDeg) : null;
     facts.push({
       id: 'calibration',
-      level: preride || midride ? 'ok' : 'thin',
+      level: trusted ? 'ok' : 'thin',
       headline: preride
         ? 'Calibrated from a still moment before you started'
         : midride
@@ -54009,8 +54081,10 @@ function recordingQuality(D) {
         : borrowed
         ? 'Calibrated from another ride: ' + calib.sourceName
         : 'Calibration used the quietest window in the recording',
-      weakens: preride || midride ? null : handlebar ? 'Turn direction from phone motion' : 'Lean angles, and which way a turn went',
-      detail: preride && handlebar
+      weakens: trusted ? null : calib.recovered ? 'Lean angles' : handlebar ? 'Turn direction from phone motion' : 'Lean angles, and which way a turn went',
+      detail: calib.recovered
+        ? 'The original calibration differed from your riding position. Loam used an 8-second stop when the phone held steady, GPS showed near-zero speed and the phone’s angle matched the ride more closely. Treat the replay as approximate.'
+        : preride && handlebar
         ? 'The reference comes from a still moment before the ride. A handlebar-mounted phone measures bike motion; it cannot measure torso lean.'
         : preride
         ? 'The body frame comes from the pose the phone was actually in when you set off, which is what '
@@ -61837,7 +61911,7 @@ function renderAll(D) {
   renderSkiLinkedTurns(D);
   setupFormReplay(D);
   renderRadiusChart(D.turns);
-  renderParams(D.summary, D.hasFit);
+  renderParams(D.summary, D.hasFit, D.sport);
   if (D.ridingJumps && D.ridingJumps.length) { show('jumpsSection'); renderJumpSummary(D); renderJumpLaps(D); renderJumpsTable(D.ridingJumps); }
   else if ((D.airtime && D.airtime.jumps && D.airtime.jumps.length) || fitJumpNoteStandsAlone(D)) { show('airtimeSection'); renderAirtime(D); }
   /* The FIT's channels over time are rows of the timeline now (renderBikeTimeline); what stays down
@@ -62027,7 +62101,7 @@ function mtbPageModel(D) {
     const kept = rt.map(mpKept);
     const scrubbed = kept.filter(k => k === 'scrubbed').length;
     const judged = kept.filter(Boolean).length;
-    const leans = rt.map(T => Math.abs(T.leanDelta)).filter(Number.isFinite);
+    const leans = rt.map(T => T.leanDelta).filter(Number.isFinite).map(Math.abs);
     const scrubT = rt.filter((T, k) => kept[k] === 'scrubbed').map(T => T.tPeak).sort((a, b) => a - b);
     let clean = 0, prev = r.tStart;
     for (const t of scrubT) { clean = Math.max(clean, t - prev); prev = t; }
@@ -62749,6 +62823,7 @@ function mpTrustHTML(D, M) {
   const review = calibNoticeHidden() ? '' : `<button type="button" class="mp-link" id="mpReviewCalib">${escapeHtml(loamT('Review calibration'))}</button>`;
   if (M.shifted) warn(loamT('The phone moved during the recording: lean comparisons and form replay are withheld.'), review);
   else if (M.sidesBad) warn(loamT('Calibration pose does not match the riding pose: left/right comparisons are withheld.'), review);
+  else if (M.calib && M.calib.recovered) warn(loamT('Calibrated during an 8-second stop. Approximate replay. Lean comparisons are unavailable.'));
   else if (M.calib && M.calib.strategy) ok(loamT('Mount calibrated ({how})', { how: M.calib.strategy === 'borrowed' ? loamT('borrowed from an earlier ride') : M.calib.strategy === 'riding' ? loamT('riding pose') : loamT('still window') }));
   const acc = ((D.sensors && D.sensors.location) || []).filter(r => r.t >= M.ride.start && r.t <= M.ride.end && Number.isFinite(r.horizontalAccuracy) && r.horizontalAccuracy >= 0).map(r => r.horizontalAccuracy);
   if (acc.length >= 20) {
@@ -65836,7 +65911,7 @@ function ledgerKeptBar(T, keptPct, unit) {
       </div>`;
 }
 function ledgerSpeedsText(T, apex) {
-  return `${T.speedSource !== 'fit' ? '~' : ''}${loamNum(U.speedNum(T.vEntry), 1)} → ${apex != null ? loamNum(U.speedNum(apex), 1) : '—'} → ${T.vExit != null ? loamNum(U.speedNum(T.vExit), 1) : '—'}`;
+  return `${T.speedSource !== 'fit' ? '~' : ''}${T.vEntry != null ? loamNum(U.speedNum(T.vEntry), 1) : '—'} → ${apex != null ? loamNum(U.speedNum(apex), 1) : '—'} → ${T.vExit != null ? loamNum(U.speedNum(T.vExit), 1) : '—'}`;
 }
 let _ledgerTurns = null;   /* last-rendered turn set, so the sort select can re-render in place */
 /* Whether THIS ride's body frame can tell a left-hander from a right-hander, resolved ONCE per
@@ -65866,8 +65941,15 @@ function renderCornerLedger(turns, hostId, deltasByN) {
   const sortSel = document.getElementById('ledgerSortSel');
   if (!isSeg && sortSel) sortSel.classList.toggle('hidden', skiing);
   if (!isSeg) _ledgerTurns = turns;
-  let usable = (turns || []).filter(ledgerTurnShowable);
-  if (!usable.length) { host.classList.add('hidden'); host.innerHTML = ''; return; }
+  // Linked turns already passed the ski speed gate at each peak.
+  let usable = skiing ? (turns || []) : (turns || []).filter(ledgerTurnShowable);
+  if (!usable.length) {
+    host.classList.toggle('hidden', !skiing);
+    host.textContent = skiing ? loamT('No linked turns in this interval.') : '';
+    if (isSeg) syncSegTurnMarkers([]);
+    else document.getElementById('ledgerAllToggle')?.classList.add('hidden');
+    return;
+  }
   host.classList.remove('hidden');
   /* Ski turns stay chronological. MTB leads with speed lost; ride order is
      one select away on the main page, while its segment page leads with scrubbers. */
@@ -65911,15 +65993,19 @@ function renderCornerLedger(turns, hostId, deltasByN) {
   }
   const M = loamChartTheme();
   const unit = U.speedUnit();
-  const rows = shown.map(T => {
-    const { keptPct, apex, cls } = ledgerKept(T);
+  const rows = shown.map((T, i) => {
+    // Across a break, the last and first turns can legitimately have the same side.
+    const boundary = skiing && T.skiSeq != null && T.skiSeq !== shown[i - 1]?.skiSeq
+      ? `<div class="ledger-sequence">${loamT('Sequence {n}', { n: T.skiSeq + 1 })} · ${fmtDuration(T.tStart)}</div>`
+      : '';
+    const { keptPct, apex, cls } = skiing ? { apex: T.vPeak } : ledgerKept(T);
     let deltaCell = '';
     if (deltasByN) {
       const d = deltasByN[T.n];
       deltaCell = d == null ? `<span class="delta"></span>`
         : `<span class="delta ${d >= 0 ? 'pos' : 'neg'}" title="${escapeHtml(loamT('apex speed vs the fastest lap of this segment'))}">${loamSigned(d, loamNum(Math.abs(U.speedNum(d)), 1))} ${unit}</span>`;
     }
-    return `<div class="ledger-row" data-n="${T.n}" tabindex="0" role="button"
+    return `${boundary}<div class="ledger-row" data-n="${T.n}" tabindex="0" role="button"
       aria-label="${escapeHtml(loamT(skiing
         ? (T.direction === 'L' ? 'Turn {n} left' : 'Turn {n} right')
         : (T.direction === 'L' ? 'Turn {n} left, kept {pct}% of entry speed'
@@ -65963,7 +66049,7 @@ function renderCornerLedger(turns, hostId, deltasByN) {
     }
   } catch (e) { sym = ''; }
   host.innerHTML =
-    `<p class="dim ledger-scope analysis-explanation">${loamT(skiing ? '{shown} of {all} detected turns have entry speed above {speed}. Shown in time order. Speed changes describe the turn, not its quality.' : '{shown} of {all} detected turns have entry speed above {speed}. Coaching uses downhill turns, excluding runs marked not a trail.', { shown: total, all: (turns || []).length, speed: U.speed(1.8) })}</p>` +
+    `<p class="dim ledger-scope analysis-explanation">${loamT(skiing ? '{all} linked turns in time order. Speed changes describe the turn, not its quality.' : '{shown} of {all} detected turns have entry speed above {speed}. Coaching uses downhill turns, excluding runs marked not a trail.', { shown: total, all: (turns || []).length, speed: U.speed(1.8) })}</p>` +
     `<div class="ledger-head"><span>${loamT('Turn')}</span><span>${loamT('Arc')}</span>` +
     (skiing ? '' : `<span data-short="${loamT('Kept')}">${loamT('Speed kept through the turn')}</span>`) +
     `<span style="text-align:right;">${loamT('Entry → apex → exit ({u})', { u: unit })}</span>` +
@@ -66284,7 +66370,7 @@ function renderTurnTable(turns) {
     /* Ride-wide turn number, so highlightTurn finds the row even when the table is filtered to a
        run (rows are then a subset and positional indexing would hit the wrong row or none). */
     tr.dataset.n = T.n;
-    const dvMs = T.vExit - T.vEntry;
+    const dvMs = T.vExit != null && T.vEntry != null ? T.vExit - T.vEntry : NaN;
     const dv = U.speedNum(dvMs);
     const dvCls = dvMs > 0.134 ? 'num-positive' : dvMs < -0.134 ? 'num-negative' : 'dim';   /* ±0.3 mph in m/s */
     const speedBadge = T.speedSource === 'fit' ? '<span class="badge fit">FIT</span>' : '<span class="badge phone">GPS</span>';
@@ -66295,9 +66381,9 @@ function renderTurnTable(turns) {
       <td>${loamNum(T.duration, 2)}s</td>
       <td>${Math.abs(T.peakRate).toFixed(0)}°/s</td>
       <td>${T.headingChg > 0 ? '+' : ''}${T.headingChg.toFixed(0)}°</td>
-      <td>${loamNum(U.speedNum(T.vEntry), 1)} ${speedBadge}</td>
-      <td>${loamNum(U.speedNum(T.vExit), 1)}</td>
-      <td class="${dvCls}">${loamSigned(dv, loamNum(Math.abs(dv), 1))}</td>
+      <td>${T.vEntry != null ? loamNum(U.speedNum(T.vEntry), 1) : '—'} ${speedBadge}</td>
+      <td>${T.vExit != null ? loamNum(U.speedNum(T.vExit), 1) : '—'}</td>
+      <td class="${dvCls}">${Number.isFinite(dv) ? loamSigned(dv, loamNum(Math.abs(dv), 1)) : '—'}</td>
       <td><strong>${isNaN(T.radius) ? '—' : (T.speedSource === 'fit' ? '' : '~') + U.small(T.radius)}</strong></td>
     `;
     tr.addEventListener('mouseenter', () => highlightTurn(T.n));
@@ -69593,7 +69679,12 @@ function renderCadPower(fitInRide, ride, D) {
   }
 }
 
-function renderParams(s, hasFit) {
+function renderParams(s, hasFit, sport) {
+  if (isSkiSport(sport)) {
+    document.getElementById('paramsBar').textContent = loamT('At least {n} alternating turns at {speed} or faster at each apex.', {
+      n: LoamSki.SKI_LINK_MIN_TURNS, speed: U.speed(LoamSki.SKI_LINK_MIN_MPS) });
+    return;
+  }
   /* The detector's own settings, above the corner ledger. Values stay as they are (an angle and a
      rate are the same in both languages); only the words around them are looked up. */
   document.getElementById('paramsBar').innerHTML = `
@@ -71444,7 +71535,7 @@ const LOAM_VERSION = '1.5.0';
    literal in the render, because it was hardcoded to 'August 2026' and would have gone stale
    silently at the next release: a version bump and a date that disagree is worse than no date. */
 const LOAM_RELEASED = 'September 2026';
-const LOAM_BUILD = '74ac67e29 · 2026-12-26';
+const LOAM_BUILD = '73e67c249 · 2026-12-28';
 const LOAM_WHATS_NEW = [
   { h: 'New', items: [
     /* 1.5 leads each section; what follows is earlier releases, kept because this sheet is the only
