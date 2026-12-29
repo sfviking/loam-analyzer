@@ -37797,7 +37797,7 @@ function liftCoachRead(D) {
   /* Bar-speed fade within the deepest working sets = accumulating fatigue; the VBT cue is to stop a
      set (or drop load) when speed falls off, not to grind every rep. */
   const bs = sets.map(s => (s.barSpeed && s.barSpeed.available) ? s.barSpeed.meanMps : null);
-  const withBs = bs.filter(v => v != null);
+  const withBs = bs.filter(v => Number.isFinite(v) && v > 0);
   if (withBs.length >= 2) {
     const first = withBs[0], last = withBs[withBs.length - 1];
     const drop = first > 0 ? (first - last) / first : 0;
@@ -37806,7 +37806,7 @@ function liftCoachRead(D) {
   }
   /* Depth consistency: mixing parallel and full is fine as a choice, but if the wrist ROM shrinks set
      to set at the same target, depth is quietly creeping up under fatigue. */
-  const roms = sets.map(s => s.romMeters).filter(v => v != null);
+  const roms = sets.map(s => s.romMeters).filter(v => Number.isFinite(v) && v > 0);
   if (roms.length >= 3) {
     const early = roms.slice(0, Math.ceil(roms.length / 2)), late = roms.slice(-Math.floor(roms.length / 2));
     const em = early.reduce((a, b) => a + b, 0) / early.length, lm = late.reduce((a, b) => a + b, 0) / late.length;
@@ -37823,12 +37823,16 @@ function liftCoachRead(D) {
   /* Misses. */
   const misses = sets.reduce((n, s) => n + ((s.misses && s.misses.length) || 0), 0);
   if (misses) out.push({ head: misses === 1 ? loamT('{n} missed rep', { n: misses }) : loamT('{n} missed reps', { n: misses }),
-    body: loamT('A miss is data: it marks where speed or depth broke down. If misses cluster in the last set, you found today\'s ceiling; leave 1-2 reps in reserve next time to train quality.') });
+    body: loamT('Check the load and rep count for each set where you marked a miss. Note what made the rep difficult while you remember it.') });
   /* Tempo. */
   const tempo = f(sum.medianTempoS, 1);
   if (tempo != null && tempo < 2.0) out.push({ head: loamT('Quick tempo ({s}s / rep)', { s: tempo }),
     body: loamT('Fast reps build power, but a controlled eccentric (2-3 s down) adds time under tension and control out of the hole. Try slowing the descent on your lighter sets.') });
-  if (!out.length) out.push({ head: loamT('Clean session'), body: loamT('Consistent depth and bar speed across your sets. Add a little load or a rep next time and watch that the bar speed on the last set stays close to the first.') });
+  // No alert can also mean the sensors were missing. Never infer consistency from silence.
+  if (!out.length) out.push({
+    head: tempo > 0 ? loamT('Median tempo ({s}s / rep)', { s: tempo }) : loamT('Review your sets'),
+    body: loamT('Check the rep counts and weights against what you lifted. You can correct them in the set table.')
+  });
   return out;
 }
 
@@ -40182,9 +40186,9 @@ function renderStrength(D) {
          `liftRepSourceNote` also writes the MODEL-FACING digest note and must stay English there, so
          it takes the lookup as an argument rather than reaching for one. */
       [repSourceNote,
-       repSourceNote
+       sets.some(s => (s.repSource || 'wrist') === 'wrist') && (repSourceNote
          ? loamT('Everywhere else, reps, tempo, ROM and bar speed come from the Apple Watch (the wrist tracks the bar); bar position and depth are your Set/type taps.')
-         : loamT('Reps, tempo, ROM and bar speed come from the Apple Watch (the wrist tracks the bar); bar position and depth are your Set/type taps.'),
+         : loamT('Reps, tempo, ROM and bar speed come from the Apple Watch (the wrist tracks the bar); bar position and depth are your Set/type taps.')),
        loamT('The rep counter keys on vertical wrist travel, which is what decides support per lift: squat and deadlift are checked against real sessions, overhead press counts cleanly but is unproven, standalone curls are noisier, and the wrist is the anchor on a chin-up so it never travels. Very slow near-max grinds can drop below the counting gate on any lift. High/low bar and parallel/full depth are squat-only reads, which is why an unlabeled set inherits squat. Lift analysis is validated on synthetic sessions plus two ground-truth squat sessions. It has also been run against a recording of someone standing still and not lifting at all, which it wrongly reported as sets and reps -- so it can mistake standing about for a set, and that is why this stays BETA. A lift is stationary, so there is no GPS map, turns, or jumps.'),
       ].filter(Boolean).join(' '), loamT('Beta · Rep counts and bar speed are estimates'))}
   `;
@@ -47521,14 +47525,15 @@ const LOAM_NB = {
     '{hb} sett med høy stang og {lb} med lav stang. Høy stang holder overkroppen oppreist (mer lår, lettere å holde seg over midtfoten); lav stang lener deg fremover for mer hofte og bakside. Hold dem i hver sin periode, så teknikkfokuset blir likt.',
   '{n} missed rep': '{n} bommet repetisjon',
   '{n} missed reps': '{n} bommede repetisjoner',
-  'A miss is data: it marks where speed or depth broke down. If misses cluster in the last set, you found today\'s ceiling; leave 1-2 reps in reserve next time to train quality.':
-    'En bom er data: den markerer hvor farten eller dybden brøt sammen. Samler bommene seg i det siste settet, fant du taket for i dag; la 1-2 repetisjoner stå igjen neste gang for å trene kvalitet.',
+  'Check the load and rep count for each set where you marked a miss. Note what made the rep difficult while you remember it.':
+    'Sjekk vekt og antall repetisjoner i hvert sett der du markerte en bom. Skriv ned hva som gjorde repetisjonen vanskelig mens du husker det.',
   'Quick tempo ({s}s / rep)': 'Raskt tempo ({s}s / rep)',
   'Fast reps build power, but a controlled eccentric (2-3 s down) adds time under tension and control out of the hole. Try slowing the descent on your lighter sets.':
     'Raske repetisjoner bygger eksplosivitet, men en kontrollert nedgang (2-3 s ned) gir mer tid under spenning og bedre kontroll ut av bunnen. Prøv å senke farten på vei ned i de lette settene.',
-  'Clean session': 'Ren økt',
-  'Consistent depth and bar speed across your sets. Add a little load or a rep next time and watch that the bar speed on the last set stays close to the first.':
-    'Jevn dybde og stangfart gjennom settene. Legg på litt vekt eller en repetisjon neste gang, og følg med på at stangfarten i det siste settet holder seg nær det første.',
+  'Median tempo ({s}s / rep)': 'Mediantempo ({s}s / rep)',
+  'Review your sets': 'Se gjennom settene dine',
+  'Check the rep counts and weights against what you lifted. You can correct them in the set table.':
+    'Sjekk at antall repetisjoner og vektene stemmer med det du løftet. Du kan rette dem i settabellen.',
 
   /* The verdicts `liftHistoryRead` returns, translated where they are rendered because that module
      is drift-pinned. Label, mechanism and action for each of its five kinds. */
@@ -48500,7 +48505,7 @@ const LOAM_NB = {
   'How do I make my swings repeat?': 'Hvordan får jeg slagene mine til å gjenta seg?',
   'Is my tempo consistent?': 'Er tempoet mitt jevnt?',
   'What should I work on next range session?': 'Hva bør jeg jobbe med på neste golføkt?',
-  'Where did my bar speed fade?': 'Hvor falt stangfarten min av?',
+  'How did my bar speed change?': 'Hvordan endret stangfarten min seg?',
   'Was my depth consistent?': 'Var dybden min jevn?',
   'High bar vs low bar for my goals?': 'Høy stang eller lav stang for målene mine?',
   'How do I lower my vertical oscillation?': 'Hvordan senker jeg den vertikale svingningen min?',
@@ -57851,7 +57856,7 @@ function buildDigest(D, sport, metric) {
     }));
     const repSourceNote = liftRepSourceNote(D.strength.sets || []);
     return {
-      sport: 'weightlifting (barbell; wrist + AirPods + phone, no map)',
+      sport: 'weightlifting (barbell, no map)',
       units: liftUnit(),
       duration_min: r1((D.ride.end - D.ride.start) / 60),
       total_sets: s.nSets, total_reps: s.nReps,
@@ -57862,7 +57867,7 @@ function buildDigest(D, sport, metric) {
       heart_rate_bpm: s.hrAvg != null ? { avg: s.hrAvg, max: s.hrMax } : null,
       sets: setRows,
       weight_note: "Loads are editable logged values and may be prefilled from a program; they are not sensor measurements.",
-      notes: 'Bar position and depth are the lifter\'s Set-tap labels (authoritative). A depth_target of partial means partial-range reps done on purpose (quarter or half squats): never call them missed or shallow depth, and never compare their load or reps with full-range sets. ' + (repSourceNote ? repSourceNote + ' Everywhere else, reps' : 'Reps') + ', tempo, ROM and bar speed come from the Apple Watch wrist motion; the wrist rep count and bar speed are experimental (the rep count can over-count a trailing re-rack). Rep counting is reliable for squat and deadlift, and for bench on clean reps (a failed or assisted bench rep can count as an attempt and a grinding last rep can be missed): press is unproven, curls are noisy, and chin-ups/pull-ups do not count, so distrust rep totals on those lifts. Each set\'s lift is the lifter\'s tapped label, never auto-detected; a set without a label is assumed to be a squat, so treat its lift identity as uncertain. High-vs-low bar is a RELATIVE torso-lean read within this session, not an absolute measurement. Coach on what the numbers support: velocity-based autoregulation (fade), depth consistency, and the high/low bar tradeoff.',
+      notes: 'Bar position and depth are the lifter\'s Set-tap labels (authoritative). A depth_target of partial means partial-range reps done on purpose (quarter or half squats): never call them missed or shallow depth, and never compare their load or reps with full-range sets. ' + (repSourceNote || '') + ' Read rep_source per set. Wrist counts and speed estimates are experimental. Only compare bar speed or range of motion between sets with values for that metric. Rep counting is reliable for squat and deadlift, and for bench on clean reps (a failed or assisted bench rep can count as an attempt and a grinding last rep can be missed): press is unproven, curls are noisy, and chin-ups/pull-ups do not count, so distrust rep totals on those lifts. Each set\'s lift is the lifter\'s tapped label, never auto-detected; a set without a label is assumed to be a squat, so treat its lift identity as uncertain. High-vs-low bar is a RELATIVE torso-lean read within this session, not an absolute measurement.',
     };
   }
   /* Road cycling (head-unit FIT with a power meter): the coach's currency is rider watts. Every
@@ -58612,12 +58617,12 @@ Format your FIRST analysis as compact markdown:
 For follow-up questions, answer briefly and conversationally. Always respond directly, with no preamble. Stay in scope: you only coach this athlete's training and their sport, which includes general questions about technique, pacing, and training for it. If asked for anything else (general knowledge, code, writing, or any other topic), say in one sentence that you only help with their training, and answer nothing further.`;
   }
   if (sport === 'lift' || isLiftSport(sport)) {
-    return `You are Loam, an expert strength coach for the barbell back squat. This session was captured with an Apple Watch (wrist tracks the bar), AirPods (torso/head pitch), and a pocketed phone: you have per-set reps, tempo, bar range of motion, and mean concentric bar speed, plus the lifter's own Set-tap labels for bar position (high/low) and depth target (full/parallel), and optional entered load.
+    return `You are Loam, an expert strength coach for the barbell back squat. Use the supplied sets, their rep_source and the recording notes. Sensor coverage can vary by set. Missing values are unknown. Never infer bar speed or depth from tempo, labels or a lack of alerts. Compare speed or range of motion only when the relevant sets have numeric mean_bar_speed_mps or bar_rom_cm respectively and comparable loads and lifts.
 
-Be honest about the instrument. Bar position and depth are the lifter's LABELS, not measurements. The wrist rep count and bar speed are EXPERIMENTAL: the rep count can over-count a trailing re-rack, and bar-speed magnitude is not yet calibrated (use it for RELATIVE fade within a session, not absolute numbers). High-vs-low bar is a relative torso-lean read within this one session. Never invent data you were not given (no bar path, no joint angles, no EMG), and do not state a metric as precise when the digest flags it experimental.
+Bar position and depth targets are labels. Wrist counts and bar speed are experimental. A re-rack can register as a rep. Treat speed as a relative estimate. High-vs-low bar is a relative torso-lean read within this one session. Never invent data you were not given (no bar path, no joint angles, no EMG), and do not state a metric as precise when the digest flags it experimental.
 
 Method — for every point, follow "metric -> mechanism -> action":
-1. Metric: cite the actual number from the data (e.g. "bar speed dropped 22% from set 1 to set 4").
+1. Metric: cite the actual number from the data.
 2. Mechanism: explain what it means physically (fatigue, depth creep, the high/low bar tradeoff, velocity-based autoregulation).
 3. Action: one specific, doable change for next time.
 
@@ -59259,7 +59264,16 @@ function coachChips(sport, opts) {
   if (sport === 'training') return LoamTraining.trainingChips();
   if (sport === 'triathlon') return LoamTri.raceChips();
   if (isGolfSport(sport)) return ['How do I make my swings repeat?', 'Is my tempo consistent?', 'What should I work on next range session?'];
-  if (sport === 'lift' || isLiftSport(sport)) return ['Where did my bar speed fade?', 'Was my depth consistent?', 'High bar vs low bar for my goals?'];
+  if (sport === 'lift' || isLiftSport(sport)) {
+    const sets = opts?.liftSets || [];
+    return [
+      sets.filter(s => s.barSpeed?.available && Number.isFinite(s.barSpeed.meanMps) && s.barSpeed.meanMps > 0).length >= 2
+        ? 'How did my bar speed change?' : 'What stands out in this session?',
+      sets.filter(s => Number.isFinite(s.romMeters) && s.romMeters > 0).length >= 2
+        ? 'Was my depth consistent?' : 'What should I focus on next session?',
+      'High bar vs low bar for my goals?'
+    ];
+  }
   if (sport === 'running') return ['How did my pacing change?', 'How did terrain affect this run?', 'What should I focus on next run?'];
   if (sport === 'walking' && opts && opts.fastWalk) return ['How many brisk minutes did I get?', 'Quicker steps or longer steps to walk faster?', 'How do I hold my cadence on the climbs?'];
   if (sport === 'walking') return ['How was my pacing on the climbs?', 'How can walks like this build fitness?', 'What should I try on my next hike?'];
@@ -59461,6 +59475,7 @@ function renderCoachPanelChips(D, sport, chips) {
   }
   const coachOpts = { openWater: !!(D && D.swim && D.swim.hasLengths === false), sidesUnreliable,
     fastWalk: sport === 'walking' && isFastWalk(D && D.summary), gpsOnly: !!(D && D.gpsOnly),
+    liftSets: D?.strength?.sets,
     noStroke: sport === 'rowing' && !rowStrokeOriented(D),
     rowEarlier: sport === 'rowing' && !!(coachState && coachState.digest && coachState.digest.history && (coachState.digest.history.sessions || []).length) };
   /* Translated HERE rather than inside `coachChips`, which is a pure per-sport picker with some
@@ -71535,7 +71550,7 @@ const LOAM_VERSION = '1.5.0';
    literal in the render, because it was hardcoded to 'August 2026' and would have gone stale
    silently at the next release: a version bump and a date that disagree is worse than no date. */
 const LOAM_RELEASED = 'September 2026';
-const LOAM_BUILD = '73e67c249 · 2026-12-28';
+const LOAM_BUILD = '468c58b88 · 2026-12-29';
 const LOAM_WHATS_NEW = [
   { h: 'New', items: [
     /* 1.5 leads each section; what follows is earlier releases, kept because this sheet is the only
