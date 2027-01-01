@@ -7124,6 +7124,13 @@ function runDefaultLabelT(label) {
   if (!m) return label;
   return capitalize(rowNounT(m[1].toLowerCase())) + ' ' + m[2];
 }
+function bikeLinkCoversRide(bikeRows, ride) {
+  const total = Math.ceil((ride.end - ride.start) / 10);
+  if (!(total > 0)) return false;
+  const seen = new Set();
+  for (const r of bikeRows || []) if (r.t >= ride.start && r.t < ride.end) seen.add(Math.floor((r.t - ride.start) / 10));
+  return seen.size >= total / 2;
+}
 function detectSport(sensors, ride) {
   const inRide = sensors.location.filter(r => r.t >= ride.start && r.t <= ride.end && r.speed != null);
   if (!inRide.length) return { sport: 'unknown', confidence: 0, reasons: ['no GPS speed in ride window'] };
@@ -23909,6 +23916,9 @@ const LoamGolf = (function () {
   const G_MAX_STATIONARY_MED_SPEED = 1.0;   // m/s; above this the golfer was translating (walking a course)
   const G_MAX_STATIONARY_P90_SPEED = 2.5;
   const G_MIN_SWINGS = 3;
+  const G_SWING_TEMPO_MIN = 1.5;
+  const G_SWING_TEMPO_MAX = 5;
+  const G_MIN_SWING_TEMPO_SHARE = 0.75;
 
 function detectGolf(sensors, ride) {
   const reasons = [];
@@ -23937,6 +23947,9 @@ function detectGolf(sensors, ride) {
   const n = det.swings.length;
   if (n >= G_MIN_SWINGS) {
     reasons.push(`${n} wrist swing burst(s)`);
+    const paced = det.swings.filter(s => s.tempoRatio >= G_SWING_TEMPO_MIN && s.tempoRatio <= G_SWING_TEMPO_MAX).length;
+    if (paced < G_MIN_SWING_TEMPO_SHARE * n)
+      return { sport: 'unknown', confidence: 0, reasons: [...reasons, `only ${paced} of them have a swing's tempo: not a range session`] };
     /* Confidence scales with the number of coherent swings; a couple of bursts could be incidental
        arm motion, so it stays tentative and a run of swings reads as a confident range session. */
     const confidence = Math.min(1, 0.4 + 0.06 * n);
@@ -31853,7 +31866,7 @@ async function analyze(files) {
     /* detectSport reads GPS speed, which a lift does not have; a lift is already known from isLift
        (declared or Set-tap-labeled), so skip detection and label it directly. The selector was
        already resolved into userSport above, where it had to be, since it gates the ride window. */
-    const detection = isGolf
+    let detection = isGolf
       ? { sport: 'golf', confidence: 1, reasons: ['declared or club-tagged golf'] }
       : isLift
       ? { sport: 'weightlifting', confidence: 1, reasons: ['declared or Set-tap-labeled lift'] }
@@ -31865,6 +31878,9 @@ async function analyze(files) {
       : isSki
       ? { sport: 'skiing', confidence: 1, reasons: ['declared ski'] }
       : detectSport(sensors, ride);
+    if (userSport === 'auto' && detection.sport !== 'mtb' && bikeLinkCoversRide(sensors.bike, ride)) {
+      detection = { sport: 'mtb', confidence: 1, reasons: [...detection.reasons, 'bike link covers ride'] };
+    }
     /* Auto: prefer detected sport. If unknown, default to running, since MTB needs a stable
        body-frame, which would silently produce garbage on a non-MTB recording, while the
        running pipeline degrades gracefully (no body frame needed, missing gyro is OK). */
@@ -72188,7 +72204,7 @@ const LOAM_VERSION = '1.5.0';
    literal in the render, because it was hardcoded to 'August 2026' and would have gone stale
    silently at the next release: a version bump and a date that disagree is worse than no date. */
 const LOAM_RELEASED = 'September 2026';
-const LOAM_BUILD = '920488daa · 2026-12-31';
+const LOAM_BUILD = 'd48551ce7 · 2027-01-01';
 const LOAM_WHATS_NEW = [
   { h: 'New', items: [
     /* 1.5 leads each section; what follows is earlier releases, kept because this sheet is the only
